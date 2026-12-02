@@ -1,0 +1,638 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import vm from 'node:vm';
+import { filterEntries, nextStep } from '../src/checklist-view.js';
+import { countStatuses, checklistStats } from '../src/checklist-stats.js';
+import { rejectImplicitCallback } from '../src/auth-callback.js';
+
+function setup(search = '', initialEntries = [], options = {}) {
+  const elements = new Map();
+  const rows = initialEntries.map(entry => ({ ...entry }));
+  class Element {
+    constructor(id) { this.id = id; this.value = ''; this.textContent = ''; this.hidden = false; this.handlers = {}; this.children = []; this.attributes = {}; this.button = { disabled: false }; }
+    addEventListener(name, fn) { this.handlers[name] = fn; }
+    querySelector() { return this.button; }
+    querySelectorAll() { return []; }
+    replaceChildren(...children) { this.children = children; }
+    append(...children) { this.children.push(...children); }
+    remove() { this.removed = true; }
+    scrollIntoView() { this.scrolledIntoView = true; }
+    focus() { this.focused = true; }
+    reset() {
+      if (this.id === 'account-password-form') {
+        document.getElementById('account-password').value = '';
+        document.getElementById('account-password-confirm').value = '';
+      }
+      if (this.id === 'profile-form') {
+        for (const id of ['profile-names', 'profile-locations', 'profile-addresses']) document.getElementById(id).value = '';
+        document.getElementById('profile-consent').checked = false;
+      }
+    }
+    setAttribute(name, value) { this.attributes[name] = value; }
+    removeAttribute(name) { delete this.attributes[name]; }
+  }
+  const document = {
+    getElementById(id) { if (!elements.has(id)) elements.set(id, new Element(id)); return elements.get(id); },
+    createElement(tag) { return new Element(tag); },
+    createTextNode(value) { return value; },
+  };
+  const calls = [];
+  let clientOptions;
+  let authChange;
+  let updateError = null;
+  let activeUser = null;
+  const mfa = options.mfa || {
+    async getAuthenticatorAssuranceLevel() { return { data: { currentLevel: 'aal1', nextLevel: 'aal1' }, error: null }; },
+    async listFactors() { return { data: { all: [] }, error: null }; },
+  };
+  const supabase = {
+    auth: {
+      mfa,
+      onAuthStateChange(fn) { authChange = fn; },
+      async getSession() { return { data: { session: activeUser ? { user: activeUser, access_token: 'session-token' } : null }, error: null }; },
+      async signUp(credentials) { calls.push(['signup', credentials]); return { error: null }; },
+      async signInWithPassword(credentials) { calls.push(['signin', credentials]); return { error: null }; },
+      async updateUser(credentials) { calls.push(['update', credentials]); return { error: updateError }; },
+    },
+    from() {
+      let action, values, id;
+      return {
+        select() { return this; }, order() { return this; },
+        async limit() { return { data: rows.map(row => ({ ...row })), error: null }; },
+        update(value) { action = 'update'; values = value; return this; },
+        delete() { action = 'delete'; return this; },
+        eq(_, value) { id = value; return this; },
+        async maybeSingle() {
+          const index = rows.findIndex(row => row.id === id);
+          if (index < 0) return { data: null, error: null };
+          if (action === 'update') Object.assign(rows[index], values);
+          if (action === 'delete') rows.splice(index, 1);
+          return { data: { id }, error: null };
+        },
+        async insert(value) { rows.push({ id: 'new', status: 'not started', ...value }); return { error: null }; },
+      };
+    },
+  };
+  const location = { search, hash: options.hash || '', pathname: '/', origin: 'https://app.example',
+    get href() { return this.origin + this.pathname + this.search + this.hash; },
+    assign(value) { this.destination = value; } };
+  const storage = new Map(Object.entries(options.storage || {}));
+  const sessionStorage = { getItem: key => storage.get(key) || null, setItem: (key, value) => storage.set(key, value),
+    removeItem: key => storage.delete(key) };
+  const history = { replaceState(_state, _title, value) {
+    const updated = new URL(value, location.origin);
+    location.pathname = updated.pathname; location.search = updated.search; location.hash = updated.hash;
+  } };
+  let hashChange;
+  const window = { addEventListener(name, fn) { if (name === 'hashchange') hashChange = fn; } };
+  const source = readFileSync(new URL('../src/main.js', import.meta.url), 'utf8')
+    .replace(/^import .*;\n/gm, '')
+    .replaceAll('import.meta.env.', 'env.');
+  vm.runInNewContext(source, {
+    document, window, location, history, sessionStorage, URL, URLSearchParams,
+    setTimeout: options.setTimeout || (fn => fn()), clearTimeout: () => {},
+    fetch: (path, request) => {
+      if (path === '/api/features' && !options.featureFetch) {
+        return Promise.resolve({ ok: true, headers: { get: () => 'application/json' },
+          async json() { return { shared_mailbox: true, connected_mail: true }; } });
+      }
+      return (options.fetch || (() => { throw new Error('Unexpected request'); }))(path, request);
+    },
+    env: { VITE_SUPABASE_URL: 'https://example.test', VITE_SUPABASE_PUBLISHABLE_KEY: 'public' },
+    createClient: (_url, _key, options) => { clientOptions = options; return supabase; }, safeUrl: value => value,
+    countStatuses, checklistStats, filterEntries, nextStep, rejectImplicitCallback, confirm: () => true,
+  });
+  const get = id => document.getElementById(id);
+  return {
+    get, calls, rows, location, storage, clientOptions,
+    async authChange(event, session) {
+      activeUser = session?.user || null;
+      authChange(event, session && { access_token: 'session-token', ...session });
+      await new Promise(resolve => setImmediate(resolve));
+    },
+    setHash(hash) { location.hash = hash; hashChange(); },
+    setUpdateError(error) { updateError = error; },
+    async submit(id) { await get(id).handlers.submit({ preventDefault() {}, currentTarget: get(id) }); await new Promise(resolve => setImmediate(resolve)); },
+  };
+}
+
+test('signup link selects signup and the toggle returns to sign in', async () => {
+  const ui = setup('?signup=1');
+  assert.equal(ui.get('auth-submit').textContent, 'Create account');
+  assert.equal(ui.get('password').autocomplete, 'new-password');
+  ui.get('email').value = 'person@example.test';
+  ui.get('password').value = 'example-password';
+  await ui.submit('auth-form');
+  assert.equal(ui.calls[0][0], 'signup');
+  assert.match(ui.get('auth-status').textContent, /same browser/);
+  ui.get('signup').handlers.click();
+  assert.equal(ui.get('auth-submit').textContent, 'Sign in');
+  ui.get('password').value = 'example-password';
+  await ui.submit('auth-form');
+  assert.equal(ui.calls[1][0], 'signin');
+});
+
+test('unsolicited token links are removed before the PKCE client starts', () => {
+  const ui = setup('?signup=1', [], { hash: '#access_token=attacker&refresh_token=attacker&type=recovery' });
+  assert.equal(ui.location.hash, '');
+  assert.equal(ui.location.search, '?signup=1');
+  assert.equal(ui.clientOptions.auth.flowType, 'pkce');
+  assert.equal(ui.clientOptions.auth.detectSessionInUrl, true);
+  assert.match(ui.get('auth-status').textContent, /no longer supported/);
+});
+
+test('a callback without a matching verifier gives recovery guidance and clears the code', () => {
+  const ui = setup('?code=unverified&sb_flow_id=flow');
+  ui.authChange('INITIAL_SESSION', null);
+  assert.equal(ui.location.search, '');
+  assert.match(ui.get('auth-status').textContent, /same browser and device/);
+});
+
+test('enrolled users must complete the authenticator challenge before the dashboard or recovery opens', async () => {
+  let level = 'aal1';
+  let ui;
+  const calls = [];
+  const mfa = {
+    async getAuthenticatorAssuranceLevel() { return { data: { currentLevel: level, nextLevel: 'aal2' }, error: null }; },
+    async listFactors() { return { data: { all: [{ id: 'factor', status: 'verified', factor_type: 'totp' }] }, error: null }; },
+    async challengeAndVerify(values) {
+      calls.push(values);
+      if (values.code === '000000') return { error: { message: 'invalid' } };
+      level = 'aal2';
+      await ui.authChange('MFA_CHALLENGE_VERIFIED', { user: { id: 'alice' } });
+      return { error: null };
+    },
+  };
+  ui = setup('', [], { mfa });
+  await ui.authChange('PASSWORD_RECOVERY', { user: { id: 'alice' } });
+  assert.equal(ui.get('recovery').hidden, true);
+  assert.equal(ui.get('private').hidden, true);
+  assert.equal(ui.get('mfa-auth').hidden, false);
+  ui.get('mfa-challenge-code').value = '000000';
+  await ui.submit('mfa-challenge-form');
+  assert.match(ui.get('mfa-auth-status').textContent, /failed/i);
+  assert.equal(ui.get('recovery').hidden, true);
+  ui.get('mfa-challenge-code').value = '123456';
+  await ui.submit('mfa-challenge-form');
+  assert.equal(calls[1].factorId, 'factor');
+  assert.equal(ui.get('mfa-auth').hidden, true);
+  assert.equal(ui.get('recovery').hidden, false);
+  assert.equal(ui.get('mfa-challenge-code').value, '');
+});
+
+test('authenticator setup and removal require verification and clear the setup secret', async () => {
+  let factors = [];
+  let ui;
+  const mfa = {
+    async getAuthenticatorAssuranceLevel() { return { data: { currentLevel: 'aal1', nextLevel: 'aal1' }, error: null }; },
+    async listFactors() { return { data: { all: factors }, error: null }; },
+    async enroll() {
+      factors = [{ id: 'new-factor', status: 'unverified', factor_type: 'totp' }];
+      return { data: { id: 'new-factor', totp: { secret: 'private-test-key', qr_code: 'data:image/svg+xml;utf-8,<svg/>' } }, error: null };
+    },
+    async challengeAndVerify({ factorId, code }) {
+      assert.equal(factorId, 'new-factor');
+      assert.equal(code, '123456');
+      factors = [{ id: 'new-factor', status: 'verified', factor_type: 'totp' }];
+      return { error: null };
+    },
+    async unenroll({ factorId }) {
+      assert.equal(factorId, 'new-factor');
+      factors = [];
+      return { error: null };
+    },
+  };
+  ui = setup('', [], { mfa, hash: '#account' });
+  await ui.authChange('SIGNED_IN', { user: { id: 'alice' } });
+  assert.equal(ui.get('mfa-enable').hidden, false);
+  await ui.get('mfa-enable').handlers.click({ currentTarget: ui.get('mfa-enable') });
+  assert.equal(ui.get('mfa-enrollment').hidden, false);
+  assert.equal(ui.get('mfa-secret').textContent, 'private-test-key');
+  ui.get('mfa-enroll-code').value = '123456';
+  await ui.submit('mfa-enroll-form');
+  assert.equal(ui.get('mfa-secret').textContent, '');
+  assert.equal(ui.get('mfa-enabled').hidden, false);
+  await ui.get('mfa-disable').handlers.click({ currentTarget: ui.get('mfa-disable') });
+  assert.equal(ui.get('mfa-enable').hidden, false);
+});
+
+test('security check errors and stale checks cannot reveal an account', async () => {
+  let complete;
+  const mfa = {
+    getAuthenticatorAssuranceLevel() { return new Promise(resolve => { complete = resolve; }); },
+    async listFactors() { return { data: { all: [] }, error: null }; },
+  };
+  const ui = setup('', [], { mfa });
+  const pending = ui.authChange('SIGNED_IN', { user: { id: 'alice' } });
+  assert.equal(ui.get('private').hidden, true);
+  await ui.authChange('SIGNED_OUT', null);
+  complete({ data: { currentLevel: 'aal1', nextLevel: 'aal1' }, error: null });
+  await pending;
+  assert.equal(ui.get('private').hidden, true);
+  const failure = setup('', [], { mfa: { ...mfa, async getAuthenticatorAssuranceLevel() { throw new Error('offline'); } } });
+  await failure.authChange('SIGNED_IN', { user: { id: 'alice' } });
+  assert.equal(failure.get('private').hidden, true);
+  assert.equal(failure.get('mfa-retry').hidden, false);
+});
+
+test('legacy tokens without an assurance claim are treated as AAL1', async () => {
+  const mfa = {
+    async getAuthenticatorAssuranceLevel() { return { data: { currentLevel: null, nextLevel: null }, error: null }; },
+    async listFactors() { return { data: { all: [] }, error: null }; },
+  };
+  const ui = setup('', [], { mfa });
+  await ui.authChange('SIGNED_IN', { user: { id: 'alice' } });
+  assert.equal(ui.get('private').hidden, false);
+
+  mfa.getAuthenticatorAssuranceLevel = async () => ({ data: { currentLevel: null, nextLevel: 'aal2' }, error: null });
+  mfa.listFactors = async () => ({ data: { all: [{ id: 'factor', status: 'verified', factor_type: 'totp' }] }, error: null });
+  await ui.authChange('SIGNED_IN', { user: { id: 'alice' } });
+  assert.equal(ui.get('private').hidden, true);
+  assert.equal(ui.get('mfa-auth').hidden, false);
+});
+
+test('shared mailbox requests require review and confirmation before sending', async () => {
+  const html = readFileSync(new URL('../index.html', import.meta.url), 'utf8');
+  assert.ok(html.indexOf('id="private"') < html.indexOf('id="shared-form"'));
+  assert.ok(html.indexOf('id="shared-form"') < html.indexOf('id="pip-tools"'));
+  assert.match(html, /href="#pip-requests"[^>]*>Requests<\/a>/);
+  const calls = [];
+  let state = null;
+  const draft = { from: 'pip@pryvate.me', to: 'privacyrequest@whitepages.com', subject: 'Privacy request', body: 'Private request' };
+  const fetch = async (path, request) => {
+    calls.push([path, JSON.parse(request.body)]);
+    let data;
+    if (path === '/api/shared/list') data = { requests: state ? [{ id: 'request', broker: 'whitepages', checklist_id: 'entry', state, due_at: '2026-01-15', ...(state === 'waiting' ? { listing_hint: 'not_found', listing_checked_at: '2026-01-04' } : {}) }] : [], monitor_available: true, listing_monitor_available: true };
+    if (path === '/api/shared/prepare') { state = 'prepared'; data = { id: 'request', draft }; }
+    if (path === '/api/shared/send') { state = 'waiting'; data = { message: 'Mailcow accepted the request.' }; }
+    return { ok: true, headers: { get: () => 'application/json' }, async json() { return data; } };
+  };
+  const ui = setup('', [{ id: 'entry', broker: 'Whitepages', listing_url: 'https://whitepages.com/name/Example/Place', status: 'not started', optout_url: 'https://whitepages.com/' }], { fetch });
+  await ui.authChange('SIGNED_IN', { user: { id: 'alice', email: 'person@example.test' } });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(ui.get('private').hidden, false);
+  ui.setHash('#account');
+  assert.equal(ui.get('private').hidden, true);
+  ui.setHash('#pip-requests');
+  assert.equal(ui.get('private').hidden, false);
+  assert.equal(ui.get('pip-requests').scrolledIntoView, true);
+  await ui.get('shared-show').handlers.click();
+  ui.get('shared-entry').value = 'entry';
+  ui.get('shared-name').value = 'Jane Example';
+  ui.get('shared-consent').checked = true;
+  await ui.submit('shared-form');
+  assert.equal(calls.at(-1)[0], '/api/shared/prepare');
+  assert.equal(calls.at(-1)[1].consent, true);
+  assert.match(ui.get('shared-preview').textContent, /Private request/);
+  assert.equal(calls.some(([path]) => path === '/api/shared/send'), false);
+  await ui.get('shared-send').handlers.click();
+  assert.deepEqual(calls.find(([path]) => path === '/api/shared/send')[1], { id: 'request', confirm: true });
+  assert.match(ui.get('shared-status').textContent, /accepted/);
+  assert.match(ui.get('shared-requests').children[0].children[0].textContent, /removal is not verified/);
+  assert.equal(ui.get('shared-send').hidden, true);
+  ui.authChange('SIGNED_OUT', null);
+  assert.equal(ui.get('shared-preview').textContent, '');
+  assert.equal(ui.get('shared-requests').children.length, 0);
+});
+
+test('shared mailbox offers supported entries with listings only', async () => {
+  const entries = [
+    { id: 'spokeo', broker: 'Spokeo', listing_url: 'https://spokeo.com/a/b/c/p123', status: 'not started', optout_url: 'https://spokeo.com/optout' },
+    { id: 'whitepages', broker: 'Whitepages', listing_url: 'https://whitepages.com/name/Example/Place', status: 'not started', optout_url: 'https://whitepages.com/' },
+    { id: 'other', broker: 'PeopleFinders', listing_url: 'https://peoplefinders.com/a', status: 'not started', optout_url: 'https://peoplefinders.com/' },
+    { id: 'missing', broker: 'Spokeo', listing_url: '', status: 'not started', optout_url: 'https://spokeo.com/optout' },
+  ];
+  const fetch = async () => ({ ok: true, headers: { get: () => 'application/json' },
+    async json() { return { requests: [], monitor_available: true, listing_monitor_available: true }; } });
+  const ui = setup('', entries, { fetch });
+  await ui.authChange('SIGNED_IN', { user: { id: 'alice' } });
+  await ui.get('shared-show').handlers.click();
+  assert.deepEqual(ui.get('shared-entry').children.slice(1).map(option => option.value), ['spokeo', 'whitepages']);
+});
+
+test('experimental controls follow authenticated capabilities and fail closed', async () => {
+  const html = readFileSync(new URL('../index.html', import.meta.url), 'utf8');
+  for (const id of ['shared-nav', 'profile-card', 'pip-requests', 'connected-mail-card']) {
+    assert.match(html, new RegExp(`<[^>]+id="${id}"[^>]*\\bhidden\\b`));
+  }
+  let resolveFeatures;
+  const fetch = () => new Promise(resolve => { resolveFeatures = resolve; });
+  const response = data => ({ ok: true, headers: { get: () => 'application/json' }, async json() { return data; } });
+  const ui = setup('', [], { fetch, featureFetch: true });
+  await ui.authChange('SIGNED_IN', { user: { id: 'alice', email: 'person@example.test' } });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(ui.get('profile-card').hidden, true);
+  resolveFeatures(response({ shared_mailbox: false, connected_mail: true }));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(ui.get('profile-card').hidden, true);
+  assert.equal(ui.get('pip-requests').hidden, true);
+  assert.equal(ui.get('connected-mail-card').hidden, false);
+  await ui.authChange('SIGNED_IN', { user: { id: 'bob', email: 'other@example.test' } });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(ui.get('connected-mail-card').hidden, true);
+  ui.authChange('SIGNED_OUT', null);
+  resolveFeatures(response({ shared_mailbox: true, connected_mail: true }));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(ui.get('profile-card').hidden, true);
+  assert.equal(ui.get('connected-mail-card').hidden, true);
+});
+
+test('unavailable capability checks leave experimental controls hidden', async () => {
+  const ui = setup('', [], { featureFetch: true, fetch: async () => { throw new Error('offline'); } });
+  await ui.authChange('SIGNED_IN', { user: { id: 'alice', email: 'person@example.test' } });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(ui.get('profile-card').hidden, true);
+  assert.equal(ui.get('connected-mail-card').hidden, true);
+  assert.match(ui.get('features-status').textContent, /temporarily unavailable/);
+});
+
+test('mock browser queue is capability-gated and submits an owner review decision', async () => {
+  const requests = [];
+  let jobs = [{ id: 'a'.repeat(32), state: 'awaiting_review', outcome: null, created_at: 1 }];
+  const ui = setup('', [], {
+    featureFetch: true,
+    setTimeout: (fn, delay) => delay ? 1 : fn(),
+    fetch: async (path, request) => {
+      requests.push([path, request]);
+      const body = JSON.parse(request.body);
+      const result = path === '/api/features' ? { browser_queue: true }
+        : path === '/api/browser-jobs/list' ? { jobs }
+          : path === '/api/browser-jobs/review' ? { state: body.approve ? 'approved' : 'rejected' }
+            : { error: 'Unexpected request' };
+      return { ok: true, headers: { get: () => 'application/json' }, async json() { return result; } };
+    }
+  });
+  await ui.authChange('SIGNED_IN', { user: { id: 'user-id', email: 'person@example.test' } });
+  await new Promise(resolve => setTimeout(resolve, 10));
+  assert.equal(ui.get('browser-jobs').hidden, false);
+  assert.ok(ui.get('browser-jobs-list').children.length, JSON.stringify(requests.map(([path]) => path)));
+  assert.match(ui.get('browser-jobs-list').children[0].textContent, /Ready for your review/);
+  const approve = ui.get('browser-jobs-list').children[0].children[0].children[0];
+  await approve.handlers.click({ currentTarget: approve });
+  const decision = requests.find(([path]) => path === '/api/browser-jobs/review');
+  assert.equal(decision[1].body, JSON.stringify({ id: 'a'.repeat(32), approve: true }));
+});
+
+test('matching profile can be saved, used for a consented search, and deleted', async () => {
+  const calls = [];
+  let saved = null;
+  const fetch = async (path, request) => {
+    const body = JSON.parse(request.body);
+    calls.push([path, body]);
+    let data;
+    if (path === '/api/shared/profile/save') { saved = body.profile; data = { message: 'Matching profile saved.' }; }
+    if (path === '/api/shared/profile/get') data = { profile: saved };
+    if (path === '/api/shared/profile/delete') { saved = null; data = { message: 'Matching profile deleted.' }; }
+    return { ok: true, headers: { get: () => 'application/json' }, async json() { return data; } };
+  };
+  const ui = setup('', [], { fetch });
+  await ui.authChange('SIGNED_IN', { user: { id: 'alice', email: 'person@example.test' } });
+  ui.get('profile-names').value = 'Example Person\nFormer Name';
+  ui.get('profile-locations').value = 'Example City';
+  ui.get('profile-addresses').value = '123 Private Street';
+  ui.get('profile-consent').checked = true;
+  await ui.submit('profile-form');
+  assert.equal(calls[0][0], '/api/shared/profile/save');
+  assert.equal(calls[0][1].consent, true);
+  assert.deepEqual(calls[0][1].profile.addresses, ['123 Private Street']);
+  ui.get('profile-names').value = '';
+  await ui.get('profile-show').handlers.click();
+  assert.equal(ui.get('profile-names').value, 'Example Person\nFormer Name');
+  ui.get('profile-search').handlers.click();
+  assert.equal(ui.get('search-name').value, 'Example Person');
+  assert.equal(ui.get('search-place').value, 'Example City');
+  assert.equal(ui.get('search-consent').checked, undefined);
+  assert.equal(calls.length, 2);
+  await ui.get('profile-delete').handlers.click();
+  assert.equal(saved, null);
+  assert.equal(ui.get('profile-addresses').value, '');
+  ui.get('profile-names').value = 'Private Name';
+  ui.authChange('SIGNED_OUT', null);
+  assert.equal(ui.get('profile-names').value, '');
+});
+
+test('connecting a mailbox requires consent and binds authorization to the signed-in user', async () => {
+  const calls = [];
+  const fetch = async (path, request) => {
+    calls.push([path, JSON.parse(request.body)]);
+    const data = path === '/api/mail/list' ? { providers: ['google'], mailboxes: [] }
+      : { provider: 'google', state: 'state', url: 'https://accounts.example/authorize' };
+    return { ok: true, headers: { get: () => 'application/json' }, async json() { return data; } };
+  };
+  const ui = setup('', [], { fetch });
+  await ui.authChange('SIGNED_IN', { user: { id: 'alice', email: 'person@example.test' } });
+  await ui.get('mail-manage').handlers.click();
+  const button = ui.get('mail-google');
+  await button.handlers.click({ currentTarget: button });
+  assert.match(ui.get('mail-connect-status').textContent, /consent/);
+  assert.equal(calls.length, 1);
+  ui.get('mail-connect-consent').checked = true;
+  await button.handlers.click({ currentTarget: button });
+  assert.deepEqual(calls[1], ['/api/mail/start', { provider: 'google', consent: true }]);
+  assert.equal(JSON.parse(ui.storage.get('pryvate-mail-oauth')).user, 'alice');
+  assert.equal(ui.location.destination, 'https://accounts.example/authorize');
+});
+
+test('mailbox callback is removed from the URL and requires the initiating user', async () => {
+  const calls = [];
+  const fetch = async (path, request) => {
+    calls.push([path, JSON.parse(request.body)]);
+    return { ok: true, headers: { get: () => 'application/json' },
+      async json() { return path === '/api/mail/list' ? { providers: ['google'], mailboxes: [] } : {}; } };
+  };
+  const storage = { 'pryvate-mail-oauth': JSON.stringify({ user: 'alice', provider: 'google', state: 'state' }) };
+  const hash = '#mail-callback?provider=google&state=state&code=code';
+  const ui = setup('', [], { fetch, storage, hash });
+  assert.equal(ui.location.hash, '#account');
+  await ui.authChange('SIGNED_IN', { user: { id: 'alice', email: 'person@example.test' } });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(calls[0][0], '/api/mail/finish');
+  assert.equal(ui.storage.has('pryvate-mail-oauth'), false);
+  assert.match(ui.get('mail-connect-status').textContent, /automatic sending is not available/);
+  const wrongUser = setup('', [], { fetch, storage, hash });
+  await wrongUser.authChange('SIGNED_IN', { user: { id: 'bob', email: 'person@example.test' } });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.match(wrongUser.get('mail-connect-status').textContent, /account changed/);
+  assert.equal(calls.filter(([path]) => path === '/api/mail/finish').length, 1);
+});
+
+test('a user links a selected sent conversation to a checklist entry without enabling sending', async () => {
+  const calls = [];
+  const fetch = async (path, request) => {
+    calls.push([path, JSON.parse(request.body)]);
+    const data = {
+      '/api/mail/list': { providers: ['google'], mailboxes: [{ id: 'mailbox', provider: 'google', address: 'person@example.test' }] },
+      '/api/mail/recent': { messages: [{ id: 'message', subject: 'Request', recipients: ['broker@example.test'], sent_at: '2026-01-01T12:00:00+00:00' }] },
+      '/api/mail/link': { id: 'link', due_at: '2026-01-15T12:00:00+00:00' },
+    }[path];
+    return { ok: true, headers: { get: () => 'application/json' }, async json() { return data; } };
+  };
+  const ui = setup('', [{ id: 'entry', broker: 'Example', status: 'submitted', optout_url: 'https://example.test' }], { fetch });
+  await ui.authChange('SIGNED_IN', { user: { id: 'alice', email: 'person@example.test' } });
+  await new Promise(resolve => setImmediate(resolve));
+  await ui.get('mail-manage').handlers.click();
+  const recent = ui.get('mail-connections').children[0].children[1];
+  await recent.handlers.click();
+  ui.get('mail-link-entry').value = 'entry';
+  const link = ui.get('mail-recent').children[0].children[0];
+  await link.handlers.click();
+  assert.deepEqual(calls.at(-1), ['/api/mail/link', { mailbox_id: 'mailbox', message_id: 'message',
+    checklist_id: 'entry', mode: 'reminder', consent: true }]);
+  assert.match(ui.get('mail-connect-status').textContent, /No notifications or monitoring yet/);
+});
+
+test('checking a linked conversation is explicit and reports a later message', async () => {
+  const calls = [];
+  let later = false;
+  const fetch = async (path, request) => {
+    calls.push([path, JSON.parse(request.body)]);
+    const data = path === '/api/mail/linked'
+      ? { links: [{ id: 'link', checklist_id: 'entry', state: 'pending', due_at: '2026-01-15T12:00:00+00:00' }] }
+      : { later_message: later };
+    return { ok: true, headers: { get: () => 'application/json' }, async json() { return data; } };
+  };
+  const ui = setup('', [{ id: 'entry', broker: 'Example', status: 'submitted', optout_url: 'https://example.test' }], { fetch });
+  await ui.authChange('SIGNED_IN', { user: { id: 'alice', email: 'person@example.test' } });
+  await new Promise(resolve => setImmediate(resolve));
+  await ui.get('mail-links-show').handlers.click();
+  const row = ui.get('mail-links').children[0];
+  const check = row.children[1];
+  await check.handlers.click();
+  assert.deepEqual(calls.at(-1), ['/api/mail/check', { id: 'link' }]);
+  assert.match(ui.get('mail-connect-status').textContent, /Automatic monitoring is not enabled/);
+  later = true;
+  await check.handlers.click();
+  assert.equal(row.removed, true);
+  assert.match(ui.get('mail-connect-status').textContent, /later message was found/);
+});
+
+test('automatic monitoring requires explicit per-link opt-in and can be stopped', async () => {
+  const calls = [];
+  const fetch = async (path, request) => {
+    const body = JSON.parse(request.body);
+    calls.push([path, body]);
+    const data = path === '/api/mail/linked'
+      ? { monitor_available: true, links: [{ id: 'link', checklist_id: 'entry', state: 'pending', due_at: '2026-01-15T12:00:00+00:00' }] }
+      : path === '/api/mail/check' ? { later_message: false } : { monitor_enabled: body.enabled };
+    return { ok: true, headers: { get: () => 'application/json' }, async json() { return data; } };
+  };
+  const ui = setup('', [{ id: 'entry', broker: 'Example', status: 'submitted', optout_url: 'https://example.test' }], { fetch });
+  await ui.authChange('SIGNED_IN', { user: { id: 'alice', email: 'person@example.test' } });
+  await new Promise(resolve => setImmediate(resolve));
+  await ui.get('mail-links-show').handlers.click();
+  const toggle = ui.get('mail-links').children[0].children[2];
+  await toggle.handlers.click();
+  assert.deepEqual(calls.at(-1), ['/api/mail/monitor', { id: 'link', enabled: true, consent: true }]);
+  assert.equal(toggle.textContent, 'Stop monitoring');
+  await ui.get('mail-links').children[0].children[1].handlers.click();
+  assert.match(ui.get('mail-connect-status').textContent, /Automatic monitoring remains enabled/);
+  await toggle.handlers.click();
+  assert.deepEqual(calls.at(-1), ['/api/mail/monitor', { id: 'link', enabled: false, consent: false }]);
+});
+
+test('checklist filters and follow-up dates update the saved row and next step', async () => {
+  const ui = setup('', [
+    { id: 'a', broker: 'Example One', status: 'submitted', optout_url: 'https://example.test', follow_up_date: null },
+    { id: 'b', broker: 'Other', status: 'not started', optout_url: 'https://example.test', follow_up_date: null },
+  ]);
+  await ui.authChange('SIGNED_IN', { user: { id: 'one', email: 'person@example.test' } });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.match(ui.get('next-step-detail').textContent, /Other/);
+  ui.get('checklist-search').value = 'example';
+  ui.get('checklist-search').handlers.input();
+  const list = ui.get('entries');
+  assert.equal(list.children.length, 1);
+  const controls = list.children[0].children.at(-1);
+  const date = controls.children[1].children[1];
+  date.value = '2000-01-01';
+  date.handlers.input();
+  await controls.children[2].handlers.click();
+  assert.equal(ui.rows[0].follow_up_date, '2000-01-01');
+  assert.match(ui.get('next-step-detail').textContent, /Example One/);
+  const updatedControls = list.children[0].children.at(-1);
+  const updatedDate = updatedControls.children[1].children[1];
+  updatedDate.value = '';
+  updatedDate.handlers.input();
+  await updatedControls.children[2].handlers.click();
+  assert.equal(ui.rows[0].follow_up_date, null);
+  assert.match(ui.get('next-step-detail').textContent, /Other/);
+  ui.get('checklist-filter').value = 'removed';
+  ui.get('checklist-filter').handlers.change();
+  assert.match(list.children[0].textContent, /No brokers match/);
+  ui.authChange('SIGNED_OUT', null);
+  assert.equal(ui.get('entries').children.length, 0);
+  assert.equal(ui.get('checklist-search').value, '');
+});
+
+test('adding a checklist entry saves the optional follow-up date', async () => {
+  const ui = setup();
+  await ui.authChange('SIGNED_IN', { user: { id: 'one', email: 'person@example.test' } });
+  await new Promise(resolve => setImmediate(resolve));
+  ui.get('broker').value = 'Example';
+  ui.get('optout').value = 'https://example.test/optout';
+  ui.get('follow-up').value = '2026-12-01';
+  await ui.submit('entry-form');
+  assert.equal(ui.rows[0].follow_up_date, '2026-12-01');
+});
+
+test('progress chart follows status changes and clears on sign-out', async () => {
+  const ui = setup('', [
+    { id: 'a', broker: 'One', status: 'submitted', optout_url: 'https://example.test' },
+    { id: 'b', broker: 'Two', status: 'not started', optout_url: 'https://example.test' },
+  ]);
+  await ui.authChange('SIGNED_IN', { user: { id: 'one', email: 'person@example.test' } });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(ui.get('progress-chart').hidden, false);
+  assert.equal(ui.get('progress-submitted').max, 2);
+  assert.equal(ui.get('progress-submitted').value, 1);
+  assert.equal(ui.get('progress-count-removed').textContent, '0');
+  ui.get('checklist-search').value = 'One';
+  ui.get('checklist-search').handlers.input();
+  assert.equal(ui.get('progress-submitted').max, 2);
+  const status = ui.get('entries').children[0].children.at(-1).children[0];
+  status.value = 'removed';
+  await status.handlers.change();
+  assert.equal(ui.get('progress-submitted').value, 0);
+  assert.equal(ui.get('progress-removed').value, 1);
+  assert.equal(ui.get('progress-count-removed').textContent, '1');
+  ui.authChange('SIGNED_OUT', null);
+  assert.equal(ui.get('progress-chart').hidden, true);
+  assert.equal(ui.get('progress-removed').value, 0);
+});
+
+test('empty checklist shows guidance instead of an empty progress chart', async () => {
+  const ui = setup();
+  await ui.authChange('SIGNED_IN', { user: { id: 'one', email: 'person@example.test' } });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(ui.get('progress-chart').hidden, true);
+  assert.match(ui.get('progress-message').textContent, /Add a broker/);
+});
+
+test('account settings validate passwords, report errors, and clear on sign-out', async () => {
+  const ui = setup();
+  await ui.authChange('SIGNED_IN', { user: { id: 'one', email: 'person@example.test' } });
+  ui.setHash('#account');
+  assert.equal(ui.get('account').hidden, false);
+  assert.equal(ui.get('private').hidden, true);
+  assert.equal(ui.get('account-email').textContent, 'person@example.test');
+  assert.equal(ui.get('account-id').textContent, 'one');
+  ui.get('account-password').value = 'example-password';
+  ui.get('account-password-confirm').value = 'different-password';
+  await ui.submit('account-password-form');
+  assert.equal(ui.calls.length, 0);
+  assert.match(ui.get('account-status').textContent, /do not match/);
+  ui.get('account-password-confirm').value = 'example-password';
+  ui.setUpdateError({ message: 'Please reauthenticate' });
+  await ui.submit('account-password-form');
+  assert.match(ui.get('account-status').textContent, /reauthenticate/);
+  ui.setUpdateError(null);
+  await ui.submit('account-password-form');
+  assert.equal(ui.get('account-status').textContent, 'Password updated.');
+  assert.equal(ui.get('account-password').value, '');
+  ui.authChange('SIGNED_OUT', null);
+  assert.equal(ui.get('account').hidden, true);
+  assert.equal(ui.get('account-email').textContent, '');
+  assert.equal(ui.get('account-id').textContent, '');
+  assert.equal(ui.get('account-status').textContent, '');
+});

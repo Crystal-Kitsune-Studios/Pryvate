@@ -1,0 +1,62 @@
+import json, os, sys, unittest
+from io import BytesIO
+from urllib.error import HTTPError
+sys.path.insert(0,os.path.dirname(os.path.dirname(__file__)))
+import pipbot as p
+class Resp(BytesIO):
+    def __enter__(self): return self
+    def __exit__(self,*args): self.close()
+class Opener:
+    def __init__(self,payload=None,error=None): self.payload=payload; self.error=error; self.request=None
+    def open(self,req,timeout):
+        self.request=req
+        if self.error: raise self.error
+        return Resp(json.dumps(self.payload).encode())
+class TestProviders(unittest.TestCase):
+    def setUp(self): self.b=p.BROKERS['spokeo']
+    def test_tavily_api_and_allowlist(self):
+        op=Opener({'results':[{'url':'https://www.spokeo.com/x','title':'Jane Doe'}, {'url':'https://example.test/x','title':'Unrelated'}]})
+        result=p.search_tavily('site:spokeo.com "Jane Doe"',self.b,'fake-token',op)
+        self.assertEqual(op.request.method,'POST');self.assertEqual(op.request.full_url,'https://api.tavily.com/search')
+        self.assertEqual(op.request.get_header('Authorization'),'Bearer fake-token')
+        req=json.loads(op.request.data);self.assertEqual(req['include_domains'],['spokeo.com']);self.assertEqual(req['search_depth'],'basic');self.assertFalse(req['include_raw_content'])
+        self.assertEqual(result.raw_count,2);self.assertEqual(len(result),1);self.assertIsNone(result.unavailable)
+    def test_http_error_never_shows_key(self):
+        err=HTTPError('https://api.tavily.com/search',429,'fake-token',{},None)
+        with self.assertRaises(p.PipError) as cm:p.search_tavily('q',self.b,'fake-token',Opener(error=err))
+        self.assertIn('rate',str(cm.exception));self.assertNotIn('fake-token',str(cm.exception))
+    def test_no_newline_key(self):
+        with self.assertRaises(p.PipError):p.search_tavily('q',self.b,'bad\nsecret',Opener({}))
+    def test_searx_classifies_engine_errors(self):
+        op=Opener({'results':[{'url':'https://example.test'}],'unresponsive_engines':[['brave','too many requests'],['duckduckgo','CAPTCHA'],['misc','message with user name']]})
+        r=p.search('q',self.b,op)
+        self.assertEqual((len(r),r.raw_count,r.unavailable),(0,1,3))
+        self.assertEqual(r.engine_notes,[('brave','rate limited'),('duckduckgo','CAPTCHA'),('misc','unavailable')])
+    def test_missing_results_is_error(self):
+        with self.assertRaises(p.PipError):p.search_tavily('q',self.b,'fake-token',Opener({'results':'bad'}))
+if __name__=='__main__':unittest.main()
+
+class TestCandidateReview(unittest.TestCase):
+    def test_terminal_control_characters_removed(self):
+        self.assertNotIn('\x1b',p.terminal_text('title\x1b[31m'))
+    def test_review_candidates_flag_is_present(self):
+        from subprocess import run
+        result=run([sys.executable,os.path.join(os.path.dirname(os.path.dirname(__file__)),'pipbot.py'),'scan','--help'],capture_output=True,text=True)
+        self.assertEqual(result.returncode,0)
+        self.assertIn('--review-candidates',result.stdout)
+    def test_candidates_are_only_displayed_with_explicit_flag(self):
+        from unittest.mock import patch
+        from contextlib import redirect_stdout
+        from io import StringIO
+        candidate={'broker':'Spokeo','title':'Unrelated listing','url':'https://spokeo.com/record','snippet':'candidate only','optout':'https://www.spokeo.com/optout'}
+        def fake(q,b):return p.SearchResults([candidate],0,1)
+        def run_case(flag):
+            argv=['pipbot.py','scan','--broker','spokeo']+flag
+            out=StringIO()
+            with patch.object(sys,'argv',argv), patch('builtins.input',side_effect=['y','Jane Doe','','']), patch.object(p,'search',fake), redirect_stdout(out):
+                p.main()
+            return out.getvalue()
+        self.assertNotIn('Unrelated listing',run_case([]))
+        selected=run_case(['--review-candidates'])
+        self.assertIn('Unverified candidates for private review',selected)
+        self.assertIn('Unrelated listing',selected)

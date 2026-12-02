@@ -1,0 +1,10 @@
+[Unit]
+Description=Pip: recheck listings that were asked to be removed
+
+[Service]
+Type=oneshot
+# Adjust the path to where you unpacked pryvate-mail-preview. No password or API key is needed.
+WorkingDirectory=%h/pryvate/pip-mail-setup/pryvate-mail-preview
+ExecStart=/usr/bin/python3 recheck.py
+# Exit code 2 means a removed listing came back; it shows as a failed run in `systemctl --user status`.
+SuccessExitStatus=0

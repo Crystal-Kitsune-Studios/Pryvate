@@ -1,0 +1,10 @@
+[Unit]
+Description=Pip takeover display (loopback only)
+
+[Service]
+ExecStart=%h/pip-worker/takeover-display.sh
+Restart=on-failure
+MemoryMax=512M
+
+[Install]
+WantedBy=default.target

@@ -1,0 +1,23 @@
+[Unit]
+Description=Pryvate authenticated Pip API
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/.local/share/pryvate/public-app
+EnvironmentFile=%h/.config/pryvate/api.env
+Environment=TAVILY_API_KEY_FILE=%h/.config/pryvate/tavily.key
+Environment=PIP_QUOTA_DB=%h/.local/state/pryvate/usage.sqlite
+ExecStart=/usr/bin/python3 %h/.local/share/pryvate/public-app/api.py
+Restart=on-failure
+RestartSec=5
+UMask=0077
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=%h/.local/state/pryvate
+PrivateTmp=true
+
+[Install]
+WantedBy=default.target

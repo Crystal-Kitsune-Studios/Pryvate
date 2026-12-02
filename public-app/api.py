@@ -1,0 +1,889 @@
+#!/usr/bin/env python3
+"""Authenticated public Pip API. Bind locally behind a separately secured HTTPS proxy."""
+import json
+import hmac
+import os
+import re
+import sqlite3
+import sys
+import threading
+import time
+import uuid
+from datetime import datetime, timezone
+from contextlib import closing
+from http.server import ThreadingHTTPServer
+from pathlib import Path
+from urllib.error import HTTPError, URLError
+from urllib.parse import parse_qs, urlencode, urlsplit
+from urllib.request import Request, build_opener
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'preview'))
+import pipbot
+import server as preview
+from browser_jobs import BrowserJobs
+
+MAX_BODY = 32000
+MAX_AUTH_RESPONSE = 65536
+SLOTS = threading.BoundedSemaphore(4)
+AI_SLOT = threading.BoundedSemaphore(1)
+DAILY_USER_LIMIT = 20
+DAILY_TOTAL_LIMIT = 100
+JOB_TTL = 300
+
+
+class AuthUnavailable(Exception):
+    pass
+
+
+class QuotaUnavailable(Exception):
+    pass
+
+
+class DailyQuota:
+    def __init__(self, path):
+        self.path = str(path)
+        fd = os.open(self.path, os.O_CREAT | os.O_WRONLY, 0o600)
+        os.close(fd)
+        with closing(sqlite3.connect(self.path, timeout=2)) as db:
+            with db:
+                db.execute('CREATE TABLE IF NOT EXISTS usage (day TEXT NOT NULL, user_id TEXT NOT NULL, '
+                           'count INTEGER NOT NULL, PRIMARY KEY (day, user_id))')
+
+    def allow(self, user, day=None):
+        day = day or datetime.now(timezone.utc).date().isoformat()
+        try:
+            with closing(sqlite3.connect(self.path, timeout=2, isolation_level=None)) as db:
+                db.execute('BEGIN IMMEDIATE')
+                db.execute('DELETE FROM usage WHERE day < ?', (day,))
+                total = db.execute('SELECT COALESCE(SUM(count), 0) FROM usage WHERE day = ?', (day,)).fetchone()[0]
+                row = db.execute('SELECT count FROM usage WHERE day = ? AND user_id = ?', (day, user)).fetchone()
+                if total >= DAILY_TOTAL_LIMIT or (row and row[0] >= DAILY_USER_LIMIT):
+                    db.execute('ROLLBACK')
+                    return False
+                db.execute('INSERT INTO usage (day, user_id, count) VALUES (?, ?, 1) '
+                           'ON CONFLICT(day, user_id) DO UPDATE SET count = count + 1', (day, user))
+                db.execute('COMMIT')
+                return True
+        except sqlite3.Error as exc:
+            raise QuotaUnavailable('Usage tracking is unavailable.') from exc
+
+
+class AIJobs:
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.jobs = {}
+
+    def start(self, user, server, path, data):
+        job_id = uuid.uuid4().hex
+        with self.lock:
+            if len(self.jobs) >= 100:
+                return None
+            self.jobs[job_id] = {'user': user, 'state': 'pending'}
+
+        def run():
+            try:
+                worker = JobHandler(server)
+                if path == '/api/ask':
+                    worker.ask(data)
+                else:
+                    worker.email(data)
+                result = worker.result
+            except Exception:
+                print('Pip AI job encountered an internal error; request details omitted.', file=sys.stderr)
+                result = (500, {'error': 'Pip could not complete the request.'})
+            finally:
+                AI_SLOT.release()
+            with self.lock:
+                self.jobs[job_id] = {'user': user, 'state': 'done', 'result': result}
+            timer = threading.Timer(JOB_TTL, self.expire, args=(job_id,))
+            timer.daemon = True
+            timer.start()
+
+        try:
+            threading.Thread(target=run, daemon=True).start()
+        except Exception:
+            with self.lock:
+                self.jobs.pop(job_id, None)
+            raise
+        return job_id
+
+    def expire(self, job_id):
+        with self.lock:
+            self.jobs.pop(job_id, None)
+
+    def get(self, user, job_id):
+        with self.lock:
+            job = self.jobs.get(job_id)
+            if not job or job['user'] != user:
+                return None
+            return job.copy()
+
+
+class JobHandler(preview.Handler):
+    def __init__(self, server):
+        self.server = server
+        self.result = (500, {'error': 'Pip could not complete the request.'})
+
+    def send_json(self, status, obj):
+        self.result = (status, obj)
+
+
+def verify_user(project, key, token, opener=None):
+    if not re.fullmatch(r'[A-Za-z0-9._-]{1,4096}', token):
+        return None
+    request = Request(project + '/auth/v1/user', headers={
+        'apikey': key, 'Authorization': 'Bearer ' + token, 'Accept': 'application/json'
+    })
+    opener = opener or build_opener(pipbot.NoRedirect())
+    try:
+        with opener.open(request, timeout=8) as response:
+            data = response.read(MAX_AUTH_RESPONSE + 1)
+            if len(data) > MAX_AUTH_RESPONSE:
+                raise AuthUnavailable('Authentication service returned an oversized response.')
+            user = json.loads(data)
+    except HTTPError as exc:
+        exc.close()
+        if exc.code in (401, 403):
+            return None
+        raise AuthUnavailable('Authentication service is unavailable.') from None
+    except (URLError, OSError, TimeoutError, ValueError):
+        raise AuthUnavailable('Authentication service is unavailable.') from None
+    if not isinstance(user, dict) or not user.get('email_confirmed_at'):
+        return None
+    try:
+        user_id = str(uuid.UUID(user['id']))
+    except (KeyError, ValueError, TypeError, AttributeError):
+        return None
+    request = Request(project + '/rest/v1/rpc/pryvate_mfa_authorized', data=b'{}', headers={
+        'apikey': key, 'Authorization': 'Bearer ' + token, 'Accept': 'application/json',
+        'Content-Type': 'application/json',
+    })
+    try:
+        with opener.open(request, timeout=8) as response:
+            data = response.read(MAX_AUTH_RESPONSE + 1)
+            if len(data) > MAX_AUTH_RESPONSE:
+                raise AuthUnavailable('Authentication service returned an oversized response.')
+            authorized = json.loads(data)
+    except HTTPError as exc:
+        exc.close()
+        raise AuthUnavailable('Authentication service is unavailable.') from None
+    except (URLError, OSError, TimeoutError, ValueError):
+        raise AuthUnavailable('Authentication service is unavailable.') from None
+    if not isinstance(authorized, bool):
+        raise AuthUnavailable('Authentication service returned an invalid response.')
+    return user_id if authorized else None
+
+
+def owns_checklist(project, key, token, checklist_id, opener=None):
+    try:
+        if str(uuid.UUID(checklist_id)) != checklist_id:
+            raise ValueError()
+    except (ValueError, TypeError, AttributeError):
+        raise ValueError('Invalid checklist entry.') from None
+    query = urlencode({'id': 'eq.' + checklist_id, 'select': 'id', 'limit': '1'})
+    request = Request(project + '/rest/v1/pryvate_checklist?' + query, headers={
+        'apikey': key, 'Authorization': 'Bearer ' + token, 'Accept': 'application/json',
+    })
+    opener = opener or build_opener(pipbot.NoRedirect())
+    try:
+        with opener.open(request, timeout=8) as response:
+            raw = response.read(MAX_AUTH_RESPONSE + 1)
+            if len(raw) > MAX_AUTH_RESPONSE:
+                raise AuthUnavailable('Checklist service returned an oversized response.')
+            data = json.loads(raw)
+    except HTTPError as exc:
+        exc.close()
+        raise AuthUnavailable('Checklist service is unavailable.') from None
+    except (URLError, OSError, TimeoutError, ValueError):
+        raise AuthUnavailable('Checklist service is unavailable.') from None
+    if not isinstance(data, list):
+        raise AuthUnavailable('Checklist service returned an invalid response.')
+    return len(data) == 1 and isinstance(data[0], dict) and data[0].get('id') == checklist_id
+
+
+def shared_checklist_entry(project, key, token, checklist_id, opener=None):
+    try:
+        if str(uuid.UUID(checklist_id)) != checklist_id:
+            raise ValueError()
+    except (ValueError, TypeError, AttributeError):
+        raise ValueError('Invalid checklist entry.') from None
+    query = urlencode({'id': 'eq.' + checklist_id, 'select': 'id,broker,listing_url', 'limit': '1'})
+    request = Request(project + '/rest/v1/pryvate_checklist?' + query, headers={
+        'apikey': key, 'Authorization': 'Bearer ' + token, 'Accept': 'application/json',
+    })
+    opener = opener or build_opener(pipbot.NoRedirect())
+    try:
+        with opener.open(request, timeout=8) as response:
+            raw = response.read(MAX_AUTH_RESPONSE + 1)
+            if len(raw) > MAX_AUTH_RESPONSE:
+                raise AuthUnavailable('Checklist service returned an oversized response.')
+            data = json.loads(raw)
+    except HTTPError as exc:
+        exc.close()
+        raise AuthUnavailable('Checklist service is unavailable.') from None
+    except (URLError, OSError, TimeoutError, ValueError):
+        raise AuthUnavailable('Checklist service is unavailable.') from None
+    if not isinstance(data, list) or len(data) > 1:
+        raise AuthUnavailable('Checklist service returned an invalid response.')
+    if not data:
+        return None
+    row = data[0]
+    if (not isinstance(row, dict) or row.get('id') != checklist_id
+            or not isinstance(row.get('broker'), str) or not isinstance(row.get('listing_url'), str)):
+        raise AuthUnavailable('Checklist service returned an invalid response.')
+    return row
+
+
+class PublicServer(ThreadingHTTPServer):
+    daemon_threads = True
+
+    def __init__(self, address, handler, *, project, key, origin, tavily_key, quota, verify=verify_user,
+                 mail=None, admin=None, followups=None, verify_checklist=owns_checklist,
+                 shared=None, get_shared_entry=shared_checklist_entry, browser_jobs=None, worker_token=None,
+                 browser_users=()):
+        parsed = urlsplit(project)
+        if (parsed.scheme != 'https' or not parsed.hostname or not parsed.hostname.endswith('.supabase.co')
+                or parsed.username or parsed.password or parsed.port or parsed.path not in ('', '/')
+                or parsed.query or parsed.fragment):
+            raise ValueError('SUPABASE_URL must be an HTTPS Supabase project URL.')
+        if not key.startswith('sb_publishable_'):
+            raise ValueError('SUPABASE_PUBLISHABLE_KEY must be a publishable key.')
+        parts = urlsplit(origin)
+        if parts.scheme != 'https' or not parts.hostname or parts.path or parts.query or parts.fragment or parts.username or parts.password:
+            raise ValueError('PUBLIC_ORIGIN must be the exact HTTPS site origin.')
+        if not tavily_key:
+            raise ValueError('TAVILY_API_KEY is required.')
+        super().__init__(address, handler)
+        self.project = project.rstrip('/')
+        self.key = key
+        self.origin = origin
+        self.tavily_key = tavily_key
+        self.verify = verify
+        self.quota = quota
+        self.mail = mail
+        self.admin = admin
+        self.followups = followups
+        self.monitor = None
+        self.shared = shared
+        self.shared_monitor = None
+        self.shared_listing_monitor = None
+        self.get_shared_entry = get_shared_entry
+        self.verify_checklist = verify_checklist
+        self.jobs = AIJobs()
+        self.browser_jobs = browser_jobs
+        self.worker_token = worker_token
+        self.browser_users = frozenset(browser_users)
+        if (browser_jobs is None) != (worker_token is None):
+            raise ValueError('Browser job storage and worker token must be configured together.')
+        if worker_token is not None and len(worker_token) < 32:
+            raise ValueError('PIP_WORKER_TOKEN must contain at least 32 characters.')
+        if browser_jobs and not self.browser_users:
+            raise ValueError('PIP_BROWSER_TEST_USERS must contain at least one account ID.')
+        for user_id in self.browser_users:
+            if not isinstance(user_id, str) or str(uuid.UUID(user_id)) != user_id:
+                raise ValueError('PIP_BROWSER_TEST_USERS contains an invalid account ID.')
+        self.rate_lock = threading.Lock()
+        self.rate = {}
+
+    def allow(self, user):
+        now = time.monotonic()
+        with self.rate_lock:
+            self.rate = {k: v for k, v in self.rate.items() if now - v[0] < 60}
+            start, count = self.rate.get(user, (now, 0))
+            if count >= 10 or (user not in self.rate and len(self.rate) >= 10000):
+                return False
+            self.rate[user] = (start, count + 1)
+            return True
+
+
+class Handler(preview.Handler):
+    def worker_post(self):
+        if not self.server.browser_jobs or not self.server.worker_token:
+            return self.send_json(404, {'error': 'Not found.'})
+        if not hmac.compare_digest(self.headers.get('Authorization', ''), 'Bearer ' + self.server.worker_token):
+            return self.send_json(401, {'error': 'Worker authentication failed.'})
+        if self.headers.get('Content-Type', '').split(';')[0].strip().lower() != 'application/json':
+            return self.send_json(415, {'error': 'JSON required.'})
+        try:
+            length = int(self.headers.get('Content-Length', '-1'))
+            if length < 0 or length > 1024:
+                return self.send_json(413, {'error': 'Input is too large.'})
+            data = json.loads(self.rfile.read(length).decode('utf-8'))
+            if not isinstance(data, dict):
+                raise ValueError()
+        except (ValueError, UnicodeError, OSError):
+            return self.send_json(400, {'error': 'Invalid input.'})
+        jobs = self.server.browser_jobs
+        try:
+            if self.path == '/api/worker/claim':
+                if data:
+                    return self.send_json(400, {'error': 'Invalid input.'})
+                return self.send_json(200, {'job': jobs.claim()})
+            job_id = data.get('id')
+            if not isinstance(job_id, str) or not re.fullmatch(r'[0-9a-f]{32}', job_id):
+                return self.send_json(400, {'error': 'Invalid job.'})
+            if self.path == '/api/worker/await-review':
+                if set(data) != {'id'} or not jobs.await_review(job_id):
+                    return self.send_json(409, {'error': 'Job is no longer running.'})
+                return self.send_json(200, {'ok': True})
+            if self.path == '/api/worker/decision':
+                if set(data) != {'id'}:
+                    return self.send_json(400, {'error': 'Invalid input.'})
+                decision = jobs.decision(job_id)
+                if decision is None:
+                    return self.send_json(409, {'error': 'Job is no longer awaiting review.'})
+                return self.send_json(200, {'decision': decision})
+            if self.path == '/api/worker/finish':
+                if set(data) != {'id', 'success'} or not isinstance(data['success'], bool):
+                    return self.send_json(400, {'error': 'Invalid input.'})
+                if not jobs.finish(job_id, data['success']):
+                    return self.send_json(409, {'error': 'Job cannot be completed in its current state.'})
+                return self.send_json(200, {'ok': True})
+        except sqlite3.Error:
+            print('Browser job storage is unavailable.', file=sys.stderr)
+            return self.send_json(503, {'error': 'Browser job storage is unavailable.'})
+        return self.send_json(404, {'error': 'Not found.'})
+
+    def admin_identity(self):
+        if not self.server.admin:
+            self.send_json(404, {'error': 'Not found.'})
+            return None
+        from admin_auth import AdminAuthUnavailable
+        try:
+            identity = self.server.admin.verify(self.headers.get('Cf-Access-Jwt-Assertion', ''))
+        except AdminAuthUnavailable:
+            self.send_json(503, {'error': 'Administrator authentication is unavailable.'})
+            return None
+        if not identity:
+            self.send_json(403, {'error': 'Administrator access denied.'})
+        return identity
+
+    def do_GET(self):
+        parsed = urlsplit(self.path)
+        if parsed.path in ('/admin', '/admin.js', '/api/admin/overview'):
+            if not self.admin_identity():
+                return
+            if parsed.path == '/admin' or parsed.path == '/admin.js':
+                filename = 'admin.html' if parsed.path == '/admin' else 'admin.js'
+                content_type = 'text/html; charset=utf-8' if filename.endswith('.html') else 'application/javascript; charset=utf-8'
+                try:
+                    return self.send_bytes(200, (Path(__file__).parent / filename).read_bytes(), content_type)
+                except OSError:
+                    return self.send_json(503, {'error': 'Administrator panel is unavailable.'})
+            try:
+                counts = self.server.mail.vault.counts() if self.server.mail else None
+                pending = self.server.followups.pending_for_admin() if self.server.followups else None
+                def worker_status(worker):
+                    running = worker and worker.thread and worker.thread.is_alive()
+                    return ('running' if worker.healthy else 'degraded') if running else 'not running'
+                return self.send_json(200, {'service': {'api': 'running', 'mailbox_connections': counts,
+                                                         'followup_worker': worker_status(self.server.monitor),
+                                                         'shared_mailbox_worker': worker_status(self.server.shared_monitor),
+                                                         'shared_listing_worker': worker_status(self.server.shared_listing_monitor)},
+                                            'followups': pending})
+            except sqlite3.Error:
+                print('Administrator status storage is unavailable.', file=sys.stderr)
+                return self.send_json(503, {'error': 'Administrator status is unavailable.'})
+        match = re.fullmatch(r'/api/mail/oauth/(google|microsoft)/callback', parsed.path)
+        if match and self.server.mail and match.group(1) in self.server.mail.clients:
+            try:
+                values = parse_qs(parsed.query, max_num_fields=12)
+                state = values.get('state', [])
+                code = values.get('code', [])
+                if (len(state) != 1 or len(code) != 1 or len(state[0]) != 43
+                        or len(code[0]) > 4096 or not re.fullmatch(r'[A-Za-z0-9_-]{43}', state[0])):
+                    raise ValueError()
+                fragment = 'mail-callback?' + urlencode({'provider': match.group(1), 'state': state[0], 'code': code[0]})
+            except ValueError:
+                fragment = 'mail-callback?error=1'
+            self.send_response(303)
+            self.send_header('Location', '/#' + fragment)
+            self.send_header('Cache-Control', 'no-store')
+            self.send_header('Referrer-Policy', 'no-referrer')
+            self.send_header('Content-Length', '0')
+            self.end_headers()
+            return
+        self.send_json(404, {'error': 'Not found.'})
+
+    def do_POST(self):
+        self.connection.settimeout(10)
+        worker_paths = ('/api/worker/claim', '/api/worker/await-review',
+                        '/api/worker/decision', '/api/worker/finish')
+        if self.path in worker_paths:
+            return self.worker_post()
+        if self.path == '/api/admin/followups/cancel':
+            identity = self.admin_identity()
+            if not identity:
+                return
+            if self.headers.get('Origin') != self.server.origin:
+                return self.send_json(403, {'error': 'Invalid origin.'})
+            if self.headers.get('Content-Type', '').split(';')[0].strip().lower() != 'application/json':
+                return self.send_json(415, {'error': 'JSON required.'})
+            if not self.server.followups:
+                return self.send_json(503, {'error': 'Follow-up storage is not configured.'})
+            try:
+                length = int(self.headers.get('Content-Length', '-1'))
+                if length < 0 or length > 1024:
+                    return self.send_json(413, {'error': 'Input is too large.'})
+                data = json.loads(self.rfile.read(length).decode('utf-8'))
+                followup_id, owner = data['id'], data['user_id']
+                if not isinstance(followup_id, str) or not re.fullmatch(r'[A-Za-z0-9_-]{1,128}', followup_id):
+                    raise ValueError()
+                if not isinstance(owner, str) or str(uuid.UUID(owner)) != owner:
+                    raise ValueError()
+            except (ValueError, KeyError, TypeError, UnicodeError, OSError):
+                return self.send_json(400, {'error': 'Invalid follow-up.'})
+            try:
+                if not self.server.followups.stop(owner, followup_id, replied=False):
+                    return self.send_json(409, {'error': 'Follow-up is no longer pending.'})
+            except sqlite3.Error:
+                return self.send_json(503, {'error': 'Follow-up storage is unavailable.'})
+            print(f'Administrator {identity} cancelled follow-up {followup_id}.', file=sys.stderr)
+            return self.send_json(200, {'message': 'Follow-up cancelled.'})
+        mail_paths = ('/api/mail/list', '/api/mail/start', '/api/mail/finish', '/api/mail/disconnect',
+                      '/api/mail/recent', '/api/mail/link', '/api/mail/linked', '/api/mail/unlink',
+                      '/api/mail/check', '/api/mail/monitor')
+        shared_paths = ('/api/shared/list', '/api/shared/prepare', '/api/shared/preview',
+                        '/api/shared/send', '/api/shared/cancel', '/api/shared/profile/get',
+                        '/api/shared/profile/save', '/api/shared/profile/delete')
+        browser_paths = ('/api/browser-jobs/create', '/api/browser-jobs/list', '/api/browser-jobs/review')
+        if self.path not in ('/api/search', '/api/email', '/api/ask', '/api/job', '/api/features') + mail_paths + shared_paths + browser_paths:
+            return self.send_json(404, {'error': 'Not found.'})
+        if self.headers.get('Origin') != self.server.origin:
+            return self.send_json(403, {'error': 'Invalid origin.'})
+        if self.headers.get('Content-Type', '').split(';')[0].strip().lower() != 'application/json':
+            return self.send_json(415, {'error': 'JSON required.'})
+        authorization = self.headers.get('Authorization', '')
+        if not authorization.startswith('Bearer '):
+            return self.send_json(401, {'error': 'Sign in to use Pip.'})
+        if not SLOTS.acquire(blocking=False):
+            return self.send_json(429, {'error': 'Pip is busy; please wait.'})
+        try:
+            try:
+                user = self.server.verify(self.server.project, self.server.key, authorization[7:])
+            except AuthUnavailable:
+                return self.send_json(503, {'error': 'Authentication service is unavailable.'})
+            if not user:
+                return self.send_json(401, {'error': 'Your session is invalid or expired.'})
+            try:
+                length = int(self.headers.get('Content-Length', '-1'))
+                if length < 0 or length > MAX_BODY:
+                    return self.send_json(413, {'error': 'Input is too large.'})
+                data = json.loads(self.rfile.read(length).decode('utf-8'))
+                if not isinstance(data, dict):
+                    raise ValueError()
+            except (ValueError, UnicodeError, OSError):
+                return self.send_json(400, {'error': 'Invalid input.'})
+            if self.path == '/api/job':
+                job_id = data.get('id')
+                if not isinstance(job_id, str) or not re.fullmatch(r'[0-9a-f]{32}', job_id):
+                    return self.send_json(400, {'error': 'Invalid job.'})
+                job = self.server.jobs.get(user, job_id)
+                if not job:
+                    return self.send_json(404, {'error': 'Pip request expired or is unavailable.'})
+                if job['state'] == 'pending':
+                    return self.send_json(202, {'pending': True})
+                return self.send_json(*job['result'])
+            if not self.server.allow(user):
+                return self.send_json(429, {'error': 'Too many requests; please wait a minute.'})
+            if self.path in browser_paths:
+                if not self.server.browser_jobs:
+                    return self.send_json(503, {'error': 'Pip’s mock browser queue is not configured.'})
+                if user not in self.server.browser_users:
+                    return self.send_json(403, {'error': 'Pip’s mock browser queue is available to test accounts only.'})
+                try:
+                    if self.path == '/api/browser-jobs/create':
+                        if data:
+                            return self.send_json(400, {'error': 'Mock jobs do not accept user data.'})
+                        try:
+                            if not self.server.quota.allow(user):
+                                return self.send_json(429, {'error': 'Daily Pip limit reached. Try again after midnight UTC.'})
+                        except QuotaUnavailable:
+                            print('Pip usage tracking is unavailable.', file=sys.stderr)
+                            return self.send_json(503, {'error': 'Pip is temporarily unavailable.'})
+                        job = self.server.browser_jobs.create(user)
+                        if not job:
+                            return self.send_json(429, {'error': 'A mock job is already active or the queue is full.'})
+                        return self.send_json(202, job)
+                    if self.path == '/api/browser-jobs/list':
+                        if data:
+                            return self.send_json(400, {'error': 'Invalid input.'})
+                        return self.send_json(200, {'jobs': self.server.browser_jobs.list_for_user(user)})
+                    job_id, approve = data.get('id'), data.get('approve')
+                    if (set(data) != {'id', 'approve'} or not isinstance(job_id, str)
+                            or not re.fullmatch(r'[0-9a-f]{32}', job_id) or not isinstance(approve, bool)):
+                        return self.send_json(400, {'error': 'Invalid review decision.'})
+                    if not self.server.browser_jobs.review(user, job_id, approve):
+                        return self.send_json(409, {'error': 'This mock job is not awaiting your review.'})
+                    return self.send_json(200, {'state': 'approved' if approve else 'rejected'})
+                except sqlite3.Error:
+                    print('Browser job storage is unavailable.', file=sys.stderr)
+                    return self.send_json(503, {'error': 'Browser job storage is unavailable.'})
+            if self.path == '/api/features':
+                return self.send_json(200, {
+                    'shared_mailbox': bool(self.server.shared and user in self.server.shared.allowed_users),
+                    'connected_mail': bool(self.server.mail and user in self.server.mail.allowed_users),
+                    'browser_queue': bool(self.server.browser_jobs and user in self.server.browser_users),
+                })
+            if self.path in shared_paths:
+                shared = self.server.shared
+                if not shared:
+                    return self.send_json(503, {'error': 'Pip’s shared mailbox is not enabled.'})
+                if user not in shared.allowed_users:
+                    return self.send_json(403, {'error': 'Pip’s shared mailbox is available to test accounts only.'})
+                from cryptography.exceptions import InvalidTag
+                from followup_monitor import OwnershipUnavailable
+                from shared_requests import SharedRequestError
+                try:
+                    if self.path == '/api/shared/profile/get':
+                        return self.send_json(200, {'profile': shared.requests.get_profile(user)})
+                    if self.path == '/api/shared/profile/save':
+                        shared.save_profile(user, data.get('profile'), data.get('consent'))
+                        return self.send_json(200, {'message': 'Matching profile saved.'})
+                    if self.path == '/api/shared/profile/delete':
+                        shared.requests.delete_profile(user)
+                        return self.send_json(200, {'message': 'Matching profile deleted.'})
+                    if self.path == '/api/shared/list':
+                        monitor = self.server.shared_monitor
+                        ready = bool(monitor and monitor.thread and monitor.thread.is_alive() and monitor.healthy)
+                        listing = self.server.shared_listing_monitor
+                        listing_ready = bool(listing and listing.thread and listing.thread.is_alive() and listing.healthy)
+                        return self.send_json(200, {'requests': shared.requests.list_for_user(user),
+                                                    'monitor_available': ready, 'listing_monitor_available': listing_ready})
+                    if self.path in ('/api/shared/prepare', '/api/shared/send'):
+                        monitor = self.server.shared_monitor
+                        listing = self.server.shared_listing_monitor
+                        if (not monitor or not monitor.thread or not monitor.thread.is_alive() or not monitor.healthy
+                                or not listing or not listing.thread or not listing.thread.is_alive() or not listing.healthy):
+                            return self.send_json(503, {'error': 'Shared mailbox monitoring is unavailable. No request was sent.'})
+                    if self.path == '/api/shared/prepare':
+                        entry = self.server.get_shared_entry(self.server.project, self.server.key,
+                                                             authorization[7:], data.get('checklist_id'))
+                        if not entry:
+                            return self.send_json(404, {'error': 'Checklist entry is unavailable.'})
+                        return self.send_json(200, shared.prepare(user, entry, data))
+                    request_id = data.get('id')
+                    try:
+                        if str(uuid.UUID(request_id)) != request_id:
+                            raise ValueError()
+                    except (ValueError, TypeError, AttributeError):
+                        raise ValueError('Invalid request ID.') from None
+                    if self.path == '/api/shared/preview':
+                        return self.send_json(200, {'draft': shared.requests.preview(user, request_id)})
+                    if self.path == '/api/shared/cancel':
+                        if not shared.requests.cancel(user, request_id):
+                            return self.send_json(409, {'error': 'Request cannot be cancelled.'})
+                        return self.send_json(200, {'message': 'Request cancelled.'})
+                    shared.send_initial(user, request_id, data.get('confirm'), datetime.now(timezone.utc))
+                    return self.send_json(200, {'message': 'Mailcow accepted the request. Delivery and removal are not confirmed.'})
+                except (ValueError, pipbot.PipError) as exc:
+                    return self.send_json(400, {'error': str(exc)})
+                except sqlite3.IntegrityError:
+                    return self.send_json(409, {'error': 'This checklist entry already has a shared request.'})
+                except SharedRequestError as exc:
+                    return self.send_json(409, {'error': str(exc)})
+                except (AuthUnavailable, OwnershipUnavailable, sqlite3.Error, InvalidTag, OSError):
+                    print('Shared mailbox request failed; details omitted.', file=sys.stderr)
+                    return self.send_json(503, {'error': 'Pip’s shared mailbox is temporarily unavailable. Check request status before retrying.'})
+            if self.path in mail_paths:
+                if not self.server.mail:
+                    return self.send_json(503, {'error': 'Mailbox connections are not enabled.'})
+                if user not in self.server.mail.allowed_users:
+                    return self.send_json(403, {'error': 'Mailbox connections are available to test accounts only.'})
+                from cryptography.exceptions import InvalidTag
+                from mail_oauth import OAuthError
+                try:
+                    mail = self.server.mail
+                    if self.path == '/api/mail/list':
+                        return self.send_json(200, {'providers': list(mail.clients), 'mailboxes': mail.vault.list(user)})
+                    if self.path == '/api/mail/recent':
+                        return self.send_json(200, {'messages': mail.recent_sent(user, data.get('mailbox_id'))})
+                    if self.path in ('/api/mail/link', '/api/mail/linked', '/api/mail/unlink', '/api/mail/check', '/api/mail/monitor'):
+                        if not self.server.followups:
+                            return self.send_json(503, {'error': 'Conversation links are not enabled.'})
+                        if self.path == '/api/mail/linked':
+                            monitor = self.server.monitor
+                            available = bool(monitor and monitor.thread and monitor.thread.is_alive() and monitor.healthy)
+                            return self.send_json(200, {'links': self.server.followups.list_for_user(user),
+                                                        'monitor_available': available})
+                        if self.path == '/api/mail/unlink':
+                            link_id = data.get('id')
+                            if not isinstance(link_id, str) or not re.fullmatch(r'[0-9a-f-]{36}', link_id):
+                                raise ValueError('Invalid conversation link.')
+                            if not self.server.followups.stop(user, link_id, replied=False):
+                                return self.send_json(409, {'error': 'Conversation link is no longer pending.'})
+                            return self.send_json(200, {'message': 'Conversation link cancelled.'})
+                        if self.path == '/api/mail/check':
+                            link_id = data.get('id')
+                            if not isinstance(link_id, str) or not re.fullmatch(r'[0-9a-f-]{36}', link_id):
+                                raise ValueError('Invalid conversation link.')
+                            link = self.server.followups.get(user, link_id)
+                            if not link or link['state'] != 'pending' or not link['sent_message_id']:
+                                return self.send_json(409, {'error': 'Conversation link is no longer pending.'})
+                            with mail.locked_mailbox(user, link['mailbox_id']):
+                                with self.server.followups.lock:
+                                    link = self.server.followups.get(user, link_id)
+                                    if not link or link['state'] != 'pending':
+                                        return self.send_json(409, {'error': 'Conversation link is no longer pending.'})
+                                    if not self.server.verify_checklist(self.server.project, self.server.key,
+                                                                        authorization[7:], link['checklist_id']):
+                                        raise ValueError('Checklist entry is unavailable.')
+                                    later = mail.check_conversation(user, link['mailbox_id'], link['conversation_id'],
+                                                                    link['sent_message_id'])
+                                    if later and not self.server.followups.stop(user, link_id, replied=True):
+                                        return self.send_json(409, {'error': 'Conversation link is no longer pending.'})
+                            return self.send_json(200, {'later_message': later})
+                        if self.path == '/api/mail/monitor':
+                            link_id, enabled = data.get('id'), data.get('enabled')
+                            if not isinstance(link_id, str) or not re.fullmatch(r'[0-9a-f-]{36}', link_id):
+                                raise ValueError('Invalid conversation link.')
+                            if not isinstance(enabled, bool):
+                                raise ValueError('Select a monitoring preference.')
+                            if enabled:
+                                monitor = self.server.monitor
+                                if not monitor or not monitor.thread or not monitor.thread.is_alive() or not monitor.healthy:
+                                    return self.send_json(503, {'error': 'Automatic monitoring is not available.'})
+                                if data.get('consent') is not True:
+                                    raise ValueError('Confirm your consent to automatic monitoring.')
+                                link = self.server.followups.get(user, link_id)
+                                if not link or link['state'] != 'pending':
+                                    return self.send_json(409, {'error': 'Conversation link is no longer pending.'})
+                                with mail.locked_mailbox(user, link['mailbox_id']):
+                                    with self.server.followups.lock:
+                                        if not self.server.verify_checklist(self.server.project, self.server.key,
+                                                                            authorization[7:], link['checklist_id']):
+                                            raise ValueError('Checklist entry is unavailable.')
+                                        if not self.server.followups.set_monitoring(user, link_id, True):
+                                            return self.send_json(409, {'error': 'Conversation link is no longer pending.'})
+                            elif not self.server.followups.set_monitoring(user, link_id, False):
+                                return self.send_json(409, {'error': 'Conversation link is no longer pending.'})
+                            return self.send_json(200, {'monitor_enabled': enabled})
+                        if data.get('consent') is not True:
+                            raise ValueError('Confirm your choice before linking a conversation.')
+                        if data.get('mode') != 'reminder':
+                            raise ValueError('Only reminder links are available while follow-ups are being developed.')
+                        checklist_id = data.get('checklist_id')
+                        if not self.server.verify_checklist(self.server.project, self.server.key,
+                                                            authorization[7:], checklist_id):
+                            raise ValueError('Checklist entry is unavailable.')
+                        message_id = data.get('message_id')
+                        if not isinstance(message_id, str) or not message_id or len(message_id) > 1024:
+                            raise ValueError('Select a sent message.')
+                        mailbox_id = data.get('mailbox_id')
+                        if not isinstance(mailbox_id, str) or len(mailbox_id) > 64:
+                            raise ValueError('Select a mailbox.')
+                        mailbox = mail.vault.get(user, mailbox_id)
+                        if not mailbox or mailbox['provider'] not in mail.clients:
+                            raise ValueError('Mailbox is not connected.')
+                        with mail._lock(user, mailbox['provider']):
+                            recent = mail.recent_sent(user, mailbox_id)
+                            selected = [item for item in recent if item['id'] == message_id]
+                            if len(selected) != 1:
+                                raise ValueError('Selected message is unavailable. Refresh your sent messages.')
+                            chosen = selected[0]
+                            try:
+                                sent_at = datetime.fromisoformat(chosen['sent_at'])
+                                if sent_at.tzinfo is None or sent_at > datetime.now(timezone.utc):
+                                    raise ValueError()
+                            except (ValueError, TypeError):
+                                raise ValueError('The selected message has an invalid sent date.') from None
+                            try:
+                                link_id = str(uuid.uuid4())
+                                due = self.server.followups.create(
+                                    id=link_id, user_id=user, checklist_id=checklist_id,
+                                    mailbox_id=mailbox_id, conversation_id=chosen['conversation_id'],
+                                    sent_message_id=message_id, mode='reminder', sent_at=sent_at)
+                            except sqlite3.IntegrityError:
+                                return self.send_json(409, {'error': 'This checklist entry already has a conversation link.'})
+                        return self.send_json(200, {'id': link_id, 'due_at': due})
+                    provider = data.get('provider')
+                    if not isinstance(provider, str):
+                        raise ValueError('Select a mailbox provider.')
+                    if self.path == '/api/mail/start':
+                        if data.get('consent') is not True:
+                            raise ValueError('Confirm you agree to connect your mailbox.')
+                        return self.send_json(200, mail.start(user, provider))
+                    if self.path == '/api/mail/finish':
+                        if provider not in mail.clients:
+                            raise ValueError('That mailbox provider is not available.')
+                        with mail._lock(user, provider):
+                            old = [item['id'] for item in mail.vault.list(user) if item['provider'] == provider]
+                            mail.finish(user, provider, data.get('state'), data.get('code'))
+                            if self.server.followups:
+                                for mailbox_id in old:
+                                    self.server.followups.cancel_for_mailbox(user, mailbox_id)
+                        return self.send_json(200, {'message': 'Mailbox connected.'})
+                    if provider not in mail.clients:
+                        raise ValueError('That mailbox provider is not available.')
+                    with mail._lock(user, provider):
+                        old = [item['id'] for item in mail.vault.list(user) if item['provider'] == provider]
+                        revoked = mail.disconnect(user, provider)
+                        if self.server.followups:
+                            for mailbox_id in old:
+                                self.server.followups.cancel_for_mailbox(user, mailbox_id)
+                    return self.send_json(200, {'revoked': revoked})
+                except ValueError as exc:
+                    return self.send_json(400, {'error': str(exc)})
+                except OAuthError:
+                    return self.send_json(502, {'error': 'Mailbox provider request failed. Please reconnect or try again.'})
+                except AuthUnavailable:
+                    return self.send_json(503, {'error': 'Checklist service is temporarily unavailable.'})
+                except (sqlite3.Error, InvalidTag, OSError):
+                    print('Mailbox storage is unavailable; request details omitted.', file=sys.stderr)
+                    return self.send_json(503, {'error': 'Mailbox connections are temporarily unavailable.'})
+            needs_ai = self.path == '/api/ask' or (self.path == '/api/email' and data.get('ai') is True)
+            if needs_ai and not AI_SLOT.acquire(blocking=False):
+                return self.send_json(429, {'error': 'Pip is busy; please wait.'})
+            started = False
+            try:
+                try:
+                    if not self.server.quota.allow(user):
+                        return self.send_json(429, {'error': 'Daily Pip limit reached. Try again after midnight UTC.'})
+                except QuotaUnavailable:
+                    print('Pip usage tracking is unavailable.', file=sys.stderr)
+                    return self.send_json(503, {'error': 'Pip is temporarily unavailable.'})
+                if needs_ai:
+                    if self.path == '/api/ask' and data.get('dashboard') is True:
+                        return self.send_json(400, {'error': 'Dashboard context is not available in public Pip yet.'})
+                    job_id = self.server.jobs.start(user, self.server, self.path, data)
+                    if not job_id:
+                        return self.send_json(429, {'error': 'Pip is busy; please wait.'})
+                    started = True
+                    return self.send_json(202, {'job': job_id})
+                if self.path == '/api/search':
+                    if data.get('provider') != 'tavily':
+                        return self.send_json(400, {'error': 'Choose Tavily for public searches.'})
+                    return self.search(data)
+                if self.path == '/api/email':
+                    return self.email(data)
+                if data.get('dashboard') is True:
+                    return self.send_json(400, {'error': 'Dashboard context is not available in public Pip yet.'})
+                return self.ask(data)
+            except pipbot.PipError as exc:
+                return self.send_json(400, {'error': str(exc)})
+            except Exception:
+                print('Pip API encountered an internal error; request details omitted.', file=sys.stderr)
+                return self.send_json(500, {'error': 'Pip could not complete the request.'})
+            finally:
+                if needs_ai and not started:
+                    AI_SLOT.release()
+        finally:
+            SLOTS.release()
+
+
+def main():
+    preview.local_ai.MAX_PREDICT = 180
+    key_file = os.environ.get('TAVILY_API_KEY_FILE')
+    tavily_key = Path(key_file).read_text(encoding='utf-8').strip() if key_file else os.environ.get('TAVILY_API_KEY', '')
+    quota_path = os.environ.get('PIP_QUOTA_DB')
+    if not quota_path:
+        raise ValueError('PIP_QUOTA_DB is required.')
+    mail = None
+    if os.environ.get('PRYVATE_MAIL_DB'):
+        from mail_connect import MailConnections
+        mail = MailConnections.from_environment(os.environ.get('PUBLIC_ORIGIN', ''))
+    admin = None
+    settings = [os.environ.get(name) for name in ('PRYVATE_ADMIN_ISSUER', 'PRYVATE_ADMIN_AUDIENCE', 'PRYVATE_ADMIN_EMAILS')]
+    if any(settings):
+        if not all(settings):
+            raise ValueError('Admin issuer, audience and email allowlist must all be configured.')
+        from admin_auth import AdminVerifier
+        admin = AdminVerifier(settings[0], settings[1], settings[2].split(','))
+    followups = None
+    followup_path = os.environ.get('PRYVATE_FOLLOWUP_DB')
+    if followup_path:
+        if not Path(followup_path).is_file():
+            raise ValueError('Configured follow-up database does not exist.')
+        from followups import FollowUps
+        followups = FollowUps(followup_path)
+    browser_jobs_path = os.environ.get('PIP_BROWSER_JOBS_DB')
+    worker_token = os.environ.get('PIP_WORKER_TOKEN')
+    browser_users = {value.strip() for value in os.environ.get('PIP_BROWSER_TEST_USERS', '').split(',') if value.strip()}
+    if bool(browser_jobs_path) != bool(worker_token) or (browser_jobs_path and not browser_users):
+        raise ValueError('Browser job storage, worker token, and test-account allowlist must be configured together.')
+    browser_jobs = BrowserJobs(browser_jobs_path) if browser_jobs_path else None
+    app = PublicServer(('127.0.0.1', 8766), Handler,
+                       project=os.environ.get('SUPABASE_URL', ''),
+                       key=os.environ.get('SUPABASE_PUBLISHABLE_KEY', ''),
+                       origin=os.environ.get('PUBLIC_ORIGIN', ''),
+                       tavily_key=tavily_key, quota=DailyQuota(quota_path), mail=mail,
+                       admin=admin, followups=followups, browser_jobs=browser_jobs, worker_token=worker_token,
+                       browser_users=browser_users)
+    monitor_dsn_path = os.environ.get('PRYVATE_MONITOR_DSN_FILE')
+    ownership = None
+    if monitor_dsn_path:
+        if not mail or not followups:
+            raise ValueError('Monitoring requires mailbox and follow-up storage.')
+        from psycopg import Error as PostgresError, connect
+        from followup_monitor import FollowUpMonitor
+        from mail_connect import _secret_file
+        from monitor_database import connection_options
+        from monitor_cleanup import AccountCleanup
+        from monitor_ownership import PostgresOwnership
+        from monitor_worker import MonitorWorker
+        dsn = _secret_file(monitor_dsn_path).decode('utf-8').strip()
+        options = connection_options(dsn, app.project)
+        ownership = PostgresOwnership(lambda: connect(**options), (PostgresError, OSError))
+        with ownership.guard('00000000-0000-0000-0000-000000000000',
+                             '00000000-0000-0000-0000-000000000000') as owned:
+            if owned is not False:
+                raise ValueError('Monitoring ownership guard failed its startup check.')
+        with ownership.account('00000000-0000-0000-0000-000000000000') as exists:
+            if exists is not False:
+                raise ValueError('Monitoring account guard failed its startup check.')
+        app.monitor = MonitorWorker(FollowUpMonitor(followups, mail, ownership.guard),
+                                    cleanup=AccountCleanup(mail, followups, ownership))
+        app.monitor.start()
+    shared_path = os.environ.get('PRYVATE_SHARED_DB')
+    if shared_path:
+        if not ownership:
+            raise ValueError('The shared mailbox requires the restricted ownership guard.')
+        from mail_connect import _secret_file
+        from monitor_worker import MonitorWorker
+        from shared_inbox import find_responses
+        from shared_requests import SharedRequests
+        from shared_service import SharedService
+        from shared_transport import send_message
+        from shared_worker import SharedAccountCleanup, SharedListingWorker, SharedWorker, check_conversation
+        import optout
+        import recheck
+
+        key_path = os.environ.get('PRYVATE_SHARED_KEY_FILE')
+        password_path = os.environ.get('PRYVATE_SHARED_PASSWORD_FILE')
+        if not key_path or not password_path or not Path(shared_path).is_file():
+            raise ValueError('Existing private shared mailbox database, key and password files are required.')
+        shared_key = _secret_file(key_path)
+        password = _secret_file(password_path).decode('utf-8').rstrip('\r\n')
+        if not password:
+            raise ValueError('Shared mailbox password is required.')
+        users = [value.strip() for value in os.environ.get('PRYVATE_SHARED_TEST_USERS', '').split(',') if value.strip()]
+        requests = SharedRequests(shared_path, shared_key)
+        send = lambda draft, message_id, reply_to: send_message(password, draft, message_id, reply_to)
+        app.shared = SharedService(requests, users, ownership.guard, optout._build, send,
+                                   account_guard=ownership.account)
+        check = lambda broker, message_id, followup_id: check_conversation(
+            lambda identifier: find_responses(password, identifier, related_ids=(followup_id,) if followup_id else ()),
+            None, broker, message_id)
+        app.shared_monitor = MonitorWorker(SharedWorker(requests, users, ownership.guard, check, send),
+                                           cleanup=SharedAccountCleanup(requests, ownership))
+        app.shared_listing_monitor = MonitorWorker(SharedListingWorker(requests, users, ownership.guard,
+                                                                        recheck.check_listing))
+        app.shared_monitor.start()
+        app.shared_listing_monitor.start()
+    print('Public Pip API listening on 127.0.0.1:8766.', flush=True)
+    try:
+        app.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        if app.shared_listing_monitor:
+            app.shared_listing_monitor.stop(timeout=40)
+        if app.shared_monitor:
+            app.shared_monitor.stop(timeout=60)
+        if app.monitor:
+            app.monitor.stop(timeout=40)
+        app.server_close()
+
+
+if __name__ == '__main__':
+    main()

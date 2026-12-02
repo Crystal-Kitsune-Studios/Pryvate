@@ -1,0 +1,18 @@
+[Unit]
+Description=Pryvate local web origin
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+EnvironmentFile=%h/.config/pryvate/api.env
+ExecStart=/usr/bin/caddy run --config %h/.local/share/pryvate/public-app/deploy/Caddyfile --adapter caddyfile
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=read-only
+PrivateTmp=true
+
+[Install]
+WantedBy=default.target

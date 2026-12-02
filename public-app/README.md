@@ -1,0 +1,280 @@
+# Pryvate account app
+
+This is a separate account app, not the single-user preview. Review the privacy notice and deployment
+configuration before making changes to the public service.
+The existing `preview/server.py` and its shared mailbox and request log must never be exposed publicly.
+
+The app uses Supabase email/password accounts, user-owned checklist rows, Tavily search, and an
+opt-in AI explanation. The shared Pip mailbox, automatic sends, and private request history are not
+available to public users. Search sends the name and location to Tavily and its providers. Optional AI
+requests send the supplied text to the configured Ollama instance. Users must explicitly consent.
+Search supports Spokeo, Whitepages, TruePeopleSearch, FastPeopleSearch and PeopleFinders, one broker
+at a time. Results are unverified and may be incomplete; users can try different name and location
+variations and follow each broker's official opt-out process themselves.
+The local test-only shared-mailbox flow can also request Spokeo opt-out assistance by email; Spokeo may
+require its official form and verification. This is not a confirmed removal or a validated broker
+integration. TruePeopleSearch, FastPeopleSearch and PeopleFinders still require their own processes;
+their forms and CAPTCHA or verification are not bypassed.
+Experimental mailbox and matching-profile controls are hidden until an authenticated capability check
+confirms the account is allowlisted. The API independently enforces the allowlists; hiding controls
+is not an authorization boundary. A failed capability check hides the controls.
+
+## Local UI
+
+Requires Node.js. Copy `.env.example` to `.env`, then run `npm install` and `npm run dev`. These
+variables are **public client configuration**; use only the publishable or legacy anon key and the
+Turnstile site key, never a secret or service-role key. Configure Supabase Auth's site URL and redirect allowlist for the
+intended origin (`https://app.pryvate.me`) and any development origin. Keep email confirmation enabled.
+Signup confirmation and password recovery use PKCE; open the email link in the same browser and device
+that requested it. Links issued before PKCE was enabled cannot sign a user in; request a fresh link.
+For public signups and password resets, configure a custom SMTP sender in Supabase; its default sender
+is restricted to project team addresses and is not suitable for production.
+The main site's account links open `/?signup=1` for the create-account view. Signed-in users can
+open Account to see their email, change their password, or find the account-deletion contact.
+Checklist follow-up dates are saved with the user's entries and shown in the dashboard; they do not
+send notifications. Search, filters, counts and suggested next steps apply to the most recent 200
+entries loaded in the dashboard. For an existing deployment, apply
+`migrations/20261124-follow-up-date.sql` before deploying this dashboard.
+
+The local 2FA changes support optional authenticator-app TOTP enrollment, sign-in challenges and
+removal in Account. Apply `migrations/20261202-optional-mfa.sql` before deploying the matching API
+and frontend: it enforces verified MFA for enrolled accounts on checklist RLS and supplies the
+authenticated check used by the API. The function is security-definer because authenticated users
+cannot directly read the private `auth.mfa_factors` table; it only returns the current user's
+authorization result. To test without retaining changes, start a transaction, run the migration's
+statements **without** its `begin` and `commit`, run `test/mfa-check.sql`, then roll back. Verify
+enrollment, sign-in, password recovery, factor removal, and API access using a real test account
+before enabling this publicly.
+
+Users must securely back up their authenticator. Password reset does not bypass an enrolled factor;
+there are no Pryvate recovery codes or established identity-verification process for lost factors,
+so a user who loses their authenticator may permanently lose access. Do not promise account recovery.
+
+The experimental, test-account-only account page can connect Google and Microsoft mailboxes via
+OAuth, show up to ten recent sent-message headers, and manually link a sent conversation to a user's
+checklist entry. Links are associated with a 14-day reminder date, but do not send notifications.
+While signed in, a test user can explicitly check a linked conversation for a later message. The
+check revalidates checklist ownership, stops the link when it finds a later message, and fails closed
+if the provider cannot supply complete data. It does not run automatically or distinguish replies
+from other later messages.
+An Outlook connection and manual checks have been deployed only for the allowlisted test account.
+The experimental opt-in worker is deployed for the allowlisted test account only. It requires the
+restricted PostgreSQL ownership guard in `migrations/monitor-ownership.sql`, a private monitor
+database connection, and `requirements-monitor.txt`. The guard holds account and checklist row
+locks through each mailbox check; cancellation and disconnection wait for in-flight checks in the
+single API process. Existing links remain unmonitored until their owners explicitly opt in.
+Set `PGSSLROOTCERT` for both setup and the worker to the Supabase CA certificate downloaded from
+the project's Database Settings; PostgreSQL connections use `verify-full` and must verify the hostname.
+The worker also removes local mailbox and follow-up records for accounts confirmed deleted; database
+errors leave records intact. Restricted login, TLS, deletion locks, isolated cleanup and local restart
+behavior have been checked; end-to-end Outlook monitoring remains to be verified. Database
+connection loss during an external mailbox request can release database locks before the request
+returns; cross-system access and deletion cannot be perfectly atomic.
+
+The shared-mailbox implementation is disabled by default and is deployed only for the existing
+allowlisted test account. A synthetic self-addressed Mailcow test exercised initial sending,
+threaded follow-up delivery, inbox detection, and the 14-day schedule using an advanced test clock.
+An actual 14-day wait and real broker follow-up have not been verified. It is separate from linked Outlook conversations and must remain restricted
+to explicitly allowlisted test accounts. Do not expose the single-user preview mailbox or its ledger.
+Test users may authorize and review a Whitepages request for an owned checklist entry. Pip sends it to
+the fixed Whitepages address and checks the inbox for messages referencing the original or follow-up.
+She sends at most one follow-up after 14 days if no reply needs review. Matching headers are untrusted:
+there is no trusted acknowledgment verifier, so **every matched reply, including acknowledgments,
+pauses the follow-up for manual review**. Uncertain or interrupted deliveries are not retried.
+Two previously authorized Whitepages acknowledgments passed cryptographic DKIM verification in
+private inspection, but that alone does not establish that a reply is an acknowledgment or that it
+needs no action. The live worker does not yet automatically classify them.
+The worker continues checking after a follow-up until cancelled or a reply needs review; it cannot
+adopt existing manually sent messages or verify removal. A separate worker visits the validated
+Whitepages listing URL three days after sending and approximately weekly thereafter. HTTP results
+appear only as hints: a 404 does not prove removal, and a page returning after a 404 does not prove
+the person's listing reappeared. A synthetic Whitepages check returned HTTP 403, so checks may remain
+inconclusive. Inconclusive checks are retried after one day. Messages
+without recognizable thread headers or outside INBOX may be missed. Do not enable this for public
+users until those limitations, abuse controls, privacy, and provider verification are addressed.
+
+The shared request body is encrypted locally; identifiers and status metadata are not. Cancellation
+stops future work but does not erase sent mail or the stored request. Account cleanup deletes local
+records only after a database-confirmed account deletion; backups and broker mail are not erased.
+An exclusive filesystem lock prevents two processes from owning the outbox at once. The existing
+PostgreSQL connection-loss limitation applies during both mailbox checks and sends.
+
+Allowlisted test users may optionally save their own names, locations, and addresses in an encrypted
+matching profile and delete it from the dashboard. Account-confirmed cleanup also removes profiles.
+Account identifiers remain unencrypted, and older backups can retain deleted data. Profiles are not
+used for automatic matching or removal: search snippets cannot establish identity, and Whitepages
+blocked a test listing check. A user can copy the first listed name and location into the existing search
+form, which requires separate consent before sending those fields to Tavily; addresses are not sent.
+
+For private testing only, `deploy/configure-shared-test.py` asks for the confirmed account ID,
+explicit permission to send a test email to Pip's own mailbox, and the mailbox password with hidden
+input. It verifies TLS, SMTP authentication on Mailcow's implicit-TLS port 465 and inbox delivery, then creates private files without
+overwriting existing ones. It does not enable the service. When verified and ready to enable, configure
+`PRYVATE_SHARED_DB`, `PRYVATE_SHARED_KEY_FILE`, `PRYVATE_SHARED_PASSWORD_FILE`, and the comma-separated
+`PRYVATE_SHARED_TEST_USERS`, alongside the existing restricted monitor database configuration.
+Keep the key, mailbox password, database, lock file, and backups private. Losing the key makes drafts
+unreadable; key rotation is not implemented. Do not paste credentials into chat.
+Disconnect removes locally stored credentials and invalidates pending authorization. It also attempts
+to revoke Google access; if this fails, or for Microsoft, users must revoke the grant in their provider's
+security settings. Microsoft disconnect deliberately does not revoke all of a user's sign-in sessions.
+The experimental account cleanup has been checked with an isolated deleted test account.
+It cannot erase independent backups or automatically revoke Microsoft grants. Do not enable the
+connection feature for public users until deletion, revocation, backups, key management,
+real-provider testing and provider verification requirements have been addressed. Google
+`gmail.readonly` is a restricted scope and requires verification, potentially including a security
+assessment.
+
+The optional mail dependency is listed in `requirements-mail.txt`. To test privately, configure
+`PRYVATE_MAIL_DB`, `PRYVATE_MAIL_KEY_FILE` (a private file containing exactly 32 random bytes),
+`PRYVATE_MAIL_TEST_USERS` (comma-separated confirmed Pryvate account UUIDs), and
+for each enabled provider `PRYVATE_MAIL_GOOGLE_CLIENT_ID` / `PRYVATE_MAIL_MICROSOFT_CLIENT_ID` and
+the corresponding `PRYVATE_MAIL_GOOGLE_CLIENT_SECRET_FILE` /
+`PRYVATE_MAIL_MICROSOFT_CLIENT_SECRET_FILE`. Secret files and the database must be mode 0600 in
+directories accessible only to the service; never put credentials in the frontend or Git. Keep the
+encryption key separate from the database, backed up securely, and protect backups. Database metadata
+is not encrypted. Losing the key makes credentials unreadable; key rotation is not implemented.
+The OAuth callbacks are `/api/mail/oauth/google/callback` and
+`/api/mail/oauth/microsoft/callback` on `PUBLIC_ORIGIN`.
+The optional `deploy/configure-mail-test.py` creates mode-0600 test configuration and a follow-up
+database interactively without echoing client secrets. It requires existing private Pryvate config
+and state directories, will not overwrite existing test files, and does not enable the service.
+Never paste client secrets, refresh tokens, or the encryption key into chat. Only the explicitly
+listed test users can use the mail API. The Account page displays the signed-in user's own account
+UUID under “Account ID for support.”
+
+The optional administrator panel is disabled unless `PRYVATE_ADMIN_ISSUER`,
+`PRYVATE_ADMIN_AUDIENCE`, and the comma-separated `PRYVATE_ADMIN_EMAILS` allowlist are all set.
+Its dependencies are listed in `requirements-admin.txt`. Before enabling it, configure a Cloudflare
+Access self-hosted application protecting `app.pryvate.me/admin`, `app.pryvate.me/admin.js` and
+`app.pryvate.me/api/admin`, with an explicit named-administrator policy and the same application
+audience. Use the exact `https://<team>.cloudflareaccess.com` issuer and application audience from
+Cloudflare; the origin independently verifies the signed Access assertion and email allowlist for
+every admin request. Do not rely on the proxy or a client-supplied identity header alone. The origin
+must remain private. Route `/admin*` to the API as shown in `deploy/Caddyfile`. The panel reports API
+availability and aggregate mailbox counts; follow-up storage can be configured with
+`PRYVATE_FOLLOWUP_DB` to list up to 100 pending entries and cancel them. The production follow-up
+worker monitors opted-in test conversations but does not send follow-ups.
+Cancellation is logged with the administrator identity and follow-up ID; protect and retain those logs
+appropriately. Verify authorized and unauthorized access against the real Access policy before
+relying on a deployment.
+
+Run `schema.sql` in the Supabase SQL editor only after reviewing it. Before any public launch, test
+with at least two separate confirmed accounts and verify that neither account can select, update,
+delete, or insert rows belonging to the other; verify anonymous access is denied. Do not rely on
+client-side filtering for isolation. Rows contain broker names and URLs and are deleted when the
+corresponding auth user is deleted; establish an appropriate retention and privacy policy.
+`test/rls-check.sql` exercises the RLS rules in a rolled-back transaction with temporary test users.
+
+## API
+
+`api.py` listens only on `127.0.0.1:8766`. It needs `SUPABASE_URL`,
+`SUPABASE_PUBLISHABLE_KEY`, `PUBLIC_ORIGIN` (the exact HTTPS site origin), `PIP_QUOTA_DB` (a writable
+SQLite file path), and either `TAVILY_API_KEY_FILE` or `TAVILY_API_KEY`. Store the Tavily key in a
+protected server secret mechanism, not in the frontend or Git. It validates each access token with
+Supabase and permits confirmed users only. The API limits users to ten requests per minute and persists
+daily limits of 20 requests per account and 100 requests in total, resetting at midnight UTC. Failed
+requests may count. The usage database contains account IDs and counts, not prompt or search contents;
+old dates are removed when a request is processed. AI requests are limited to one at a time.
+
+Supabase Auth uses Cloudflare Turnstile for signup, sign-in and password recovery. Its secret is stored
+in Supabase Auth settings, not the frontend. The Cloudflare free-plan rate limit covers `/api/` paths
+on all `pryvate.me` subdomains, at 10 requests per 10 seconds per IP and data center with a 10-second
+block. This edge rule is not a precise global quota. Review abuse controls when traffic or plans change.
+The optional `PIP_DEV_PROXY=1` Vite setting forwards `/api` to `127.0.0.1:8766` and rewrites its
+origin to `https://app.pryvate.me` for local testing only. Never expose this development server.
+
+The Ollama client connects to `127.0.0.1:11435` on Quasar through a dedicated SSH forward to Polaris.
+The listener is bound to Polaris's Tailscale address, accepts a dedicated key from Quasar only, denies
+shell access and permits forwarding only to Ollama. The deployment files contain the current host
+addresses and user and must be adapted if they change. Do not expose Ollama to the internet.
+
+AI requests use short authenticated polling requests, avoiding the Cloudflare proxy timeout. Jobs and
+their results are held in memory, scoped to the requesting user and expire five minutes after completion.
+A service restart loses outstanding jobs; the client reports an error. Only one AI job runs at a time.
+
+## Private mock browser queue
+
+The optional dashboard queue is an isolated test harness: jobs contain no checklist data, names, or
+URLs; Pulsar opens only the local mock page from `preview/browser_prototype.py`; and the run pauses
+until the authenticated owner approves or rejects the mock submission. A mock receipt is not a broker
+submission or removal confirmation. Do not point the worker at broker sites or enable real broker flows.
+
+To enable it, configure the Quasar API with `PIP_BROWSER_JOBS_DB` set to a private writable SQLite path
+and `PIP_WORKER_TOKEN` set to a random secret of at least 32 characters, and `PIP_BROWSER_TEST_USERS` set
+to a comma-separated allowlist of confirmed test account UUIDs. Keep the token out of Git, the
+dashboard, URLs, and logs. The API stores only job owner, ID, state, timestamps, and a fixed outcome
+code; jobs expire from the database after seven days once finished. Queue creation also consumes the
+existing daily Pip quota. The queue is disabled unless storage, token, and allowlist are configured.
+
+On Pulsar, copy `preview/pulsar/browser_queue_worker.py` to
+`~/pip-worker/preview/pulsar/` and `preview/pulsar/pip-browser-worker.service` to
+`~/.config/systemd/user/`. Create `~/.config/pip-worker/worker.env` with mode 0600 containing
+`PIP_API_ORIGIN=https://app.pryvate.me`, the same `PIP_WORKER_TOKEN`, and optional
+`PIP_VISION_MODEL`, `PIP_OLLAMA_PORT=11434`, and `PIP_VISION_TIMEOUT=90`. Then reload systemd and
+enable `pip-browser-worker.service`. Pulsar needs its existing `pip-display` service, browser
+dependencies, and private reverse tunnel to Ollama. For challenge takeover, forward noVNC over SSH
+(`ssh -L 6080:127.0.0.1:6080 pulsar`) and open `http://127.0.0.1:6080/vnc.html`. The worker
+authenticates to the HTTPS API with the shared token; it does not accept a job URL or navigate off the
+fixed loopback mock page. A worker that stops responding leaves its job failed after the one-hour
+stale-job cutoff when the worker next claims from the queue; stale jobs are never automatically
+replayed.
+
+Deploy `api.py`, `browser_jobs.py`, the built `dist/`, and the worker files before enabling this
+feature. Existing deployments remain unchanged until the API settings and Pulsar worker are
+configured. Check the dashboard and worker using test accounts only.
+
+## Staged Quasar deployment
+
+The `deploy/` user services run the API, loopback-only Caddy origin, Cloudflare tunnel and
+pinned-host-key SSH forward. Polaris runs a separate restricted `pryvate-sshd` system service.
+User service lingering is enabled on Quasar. Credentials and state are outside the repository:
+
+- `~/.config/pryvate/api.env`: public Supabase configuration and `PUBLIC_ORIGIN`.
+- `~/.config/pryvate/tavily.key`: server-only Tavily key, mode 0600.
+- `~/.config/pryvate/polaris_known_hosts`: pinned Polaris SSH host key.
+- `~/.config/pryvate/polaris_forward_key`: dedicated SSH private key, mode 0600.
+- `~/.local/state/pryvate/usage.sqlite`: daily quota state.
+- `~/.config/pryvate/tunnel.env` and `~/.cloudflared/`: tunnel ID and credentials.
+
+The deployed files are under `~/.local/share/pryvate/`. After changing the app, build it with
+`npm run build`, deploy the changed API, `dist`, and required `preview` modules there, and restart
+the affected user services. Do not deploy the preview server as a public service. The Caddy origin
+accepts only the `app.pryvate.me` host and serves only the public build and authenticated API.
+Keep the Cloudflare credentials and quota database private and backed up appropriately.
+
+## Checks
+
+Run `npm test`, `npm run build`, and
+`python3 -m unittest -q test_api test_browser_jobs test_followups test_followup_monitor test_monitor_worker test_monitor_cleanup test_monitor_ownership test_monitor_database test_shared_inbox test_shared_requests test_shared_transport test_shared_worker test_shared_setup test_mail_vault test_mail_oauth test_mail_reader test_mail_monitor test_mail_connect test_mail_setup test_admin_auth`
+from this directory after installing the optional mail and admin dependencies. The API
+tests mock authentication and external services; they do not prove email delivery, model quality, or
+public deployment security. `test/rls-check.sql` must also pass in the actual Supabase project.
+
+## Release gates
+
+The currently deployed app is an early test service, not a fully validated public release. Keep
+mailbox integrations, shared sending, matching profiles and automated follow-ups restricted to test
+accounts. Automatic identification and removal are not implemented. Before a broader launch:
+
+- Re-run `test/rls-check.sql` against the deployed schema and verify two real accounts cannot read
+  or change each other's data. Verify signup, confirmation, password recovery and sign-out using
+  production Auth, Turnstile and SMTP configuration.
+- Review the privacy notice and applicable legal obligations, including consent, provider data
+  sharing, deletion and backup retention. Establish and exercise a deletion/support process.
+- Whitepages states that agents may need signed permission and identity verification; do not assume
+  the current checkbox satisfies its requirements or collect identity documents in Pryvate.
+- Supabase's leaked-password protection is disabled and the dashboard says it requires a Pro plan.
+  Evaluate an appropriate server-side protection and its privacy and cost before public launch.
+- Review security and abuse controls, dependency updates, secret/key management and recovery,
+  backup restoration, monitoring, incident response, capacity and provider limits.
+- Verify public HTTPS, signup links, admin access controls and the private origin, then exercise the
+  search and AI services end to end using synthetic data.
+- Do not broaden the experimental allowlists until provider verification, identity matching,
+  acknowledgment handling, safe removal/reappearance verification and real end-to-end testing
+  are complete. Do not treat listing HTTP status or search snippets as proof of identity or removal.
+
+On the current Supabase project, `migrations/20261201-restrict-rls-trigger.sql` removes public,
+anonymous and authenticated execution privileges from its existing `public.rls_auto_enable()` event
+trigger function. The restricted privilege and event-trigger behavior were checked in a rolled-back
+transaction before applying the migration. Confirm the function exists and review ownership and
+dependencies before applying this project-specific migration elsewhere.

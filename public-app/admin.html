@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer"><title>Pryvate administration</title></head>
+<body>
+<main>
+  <h1>Pryvate administration</h1>
+  <p>Access is restricted to approved administrators. Mailbox contents and credentials are not shown.</p>
+  <p id="status" role="status">Loading service status...</p>
+  <section><h2>Service and mailbox status</h2><pre id="overview"></pre></section>
+  <section><h2>Follow-ups</h2>
+    <p>This list contains connected-mailbox reminders, which do not send email. Pip's separate shared-mailbox automation is restricted to test accounts and is not listed here.</p>
+    <ul id="followups"></ul>
+  </section>
+</main>
+<script src="/admin.js" defer></script>
+</body>
+</html>

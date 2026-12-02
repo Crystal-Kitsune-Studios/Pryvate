@@ -1,0 +1,16 @@
+[Unit]
+Description=Private SSH connection to Pip's Ollama model on Polaris
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+# Replace the example account and reserved hostname for your private tailnet.
+ExecStart=/usr/bin/ssh -N -p 22235 -i %h/.config/pryvate/polaris_forward_key -o IdentitiesOnly=yes -o BatchMode=yes -o ExitOnForwardFailure=yes -o ServerAliveInterval=30 -o ServerAliveCountMax=3 -o StrictHostKeyChecking=yes -o HostKeyAlias=polaris -o UserKnownHostsFile=%h/.config/pryvate/polaris_known_hosts -L 127.0.0.1:11435:127.0.0.1:11435 pip-worker@polaris-tailnet.invalid
+Restart=always
+RestartSec=10
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=default.target

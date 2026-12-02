@@ -1,0 +1,17 @@
+# Static public site only. Do NOT proxy anything to Pip (server.py): it has no login.
+www.pryvate.me {
+	redir https://pryvate.me{uri} permanent
+}
+
+pryvate.me {
+	root * /var/www/pryvate
+	file_server
+	encode zstd gzip
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options nosniff
+		X-Frame-Options DENY
+		Referrer-Policy no-referrer
+		Permissions-Policy "geolocation=(), camera=(), microphone=()"
+	}
+}

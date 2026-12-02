@@ -1,0 +1,13 @@
+[Unit]
+Description=Pryvate restricted Ollama SSH forwarding
+Wants=network-online.target
+After=network-online.target tailscaled.service
+
+[Service]
+ExecStartPre=/usr/sbin/sshd -t -f /etc/ssh/pryvate/sshd_config
+ExecStart=/usr/sbin/sshd -D -e -f /etc/ssh/pryvate/sshd_config
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target

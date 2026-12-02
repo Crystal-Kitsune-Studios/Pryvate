@@ -1,0 +1,1091 @@
+import { createClient } from '@supabase/supabase-js';
+import { safeUrl } from './urls.js';
+import { countStatuses, checklistStats } from './checklist-stats.js';
+import { filterEntries, nextStep } from './checklist-view.js';
+import { rejectImplicitCallback } from './auth-callback.js';
+import './style.css';
+
+const $ = id => document.getElementById(id);
+const url = import.meta.env.VITE_SUPABASE_URL;
+const key = import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY;
+const turnstileKey = import.meta.env.VITE_TURNSTILE_SITE_KEY;
+const statuses = ['not started', 'submitted', 'removed', 'reappeared'];
+let currentUser = null;
+let revision = 0;
+let recovering = false;
+let viewRecovering = false;
+let loadEntries = () => {};
+let loadFeatures = () => {};
+let loadBrowserJobs = () => {};
+let browserJobTimer = null;
+let lastSearch = null;
+let dashboardCounts = null;
+let checklistEntries = null;
+let loadSequence = 0;
+let mailReadSequence = 0;
+let sharedReadSequence = 0;
+let sharedDraftId = null;
+let profileSequence = 0;
+let featureSequence = 0;
+const pendingEntries = new Set();
+const dateDrafts = new Map();
+let signupMode = new URLSearchParams(location.search).get('signup') === '1';
+let mailCallback = null;
+if (location.hash.startsWith('#mail-callback?')) {
+  mailCallback = new URLSearchParams(location.hash.slice('#mail-callback?'.length));
+  history.replaceState(null, '', location.pathname + location.search + '#account');
+}
+let handleMailCallback = () => {};
+
+function message(id, text) { $(id).textContent = text; }
+function setAuthMode(signup) {
+  signupMode = signup;
+  message('auth-title', signup ? 'Create your account' : 'Welcome to Pryvate');
+  message('auth-description', signup ? 'Create an account to keep your privacy checklist in one place.' : 'Sign in to access your privacy dashboard.');
+  message('auth-submit', signup ? 'Create account' : 'Sign in');
+  message('signup', signup ? 'Already have an account? Sign in' : 'Create account');
+  $('password').autocomplete = signup ? 'new-password' : 'current-password';
+  message('auth-status', '');
+}
+function setAccountView() {
+  const active = !!currentUser && !recovering;
+  const account = active && location.hash === '#account';
+  const fromAccount = !$('account').hidden;
+  $('private').hidden = !active || account;
+  $('account').hidden = !account;
+  if (active && fromAccount && !account) {
+    const target = { '#checklist': 'checklist', '#pip-requests': 'pip-requests', '#pip-tools': 'pip-tools' }[location.hash];
+    if (target) $(target).scrollIntoView();
+  }
+  $('dashboard-nav').querySelectorAll('a').forEach(a => {
+    if ((account && a.hash === '#account') || (!account && a.hash === location.hash)) a.setAttribute('aria-current', 'page');
+    else a.removeAttribute('aria-current');
+  });
+}
+function renderStats(counts) {
+  const stats = checklistStats(counts);
+  for (const name of ['total', 'attention', 'submitted', 'removed']) {
+    message(`stat-${name}`, stats === null ? '—' : String(stats[name]));
+  }
+  $('progress-chart').hidden = !stats || stats.total === 0;
+  message('progress-message', !stats ? 'Your checklist progress is unavailable until it loads.' : stats.total === 0 ? 'Add a broker to see your progress here.' : '');
+  for (const [status, id] of [['not started', 'not-started'], ['submitted', 'submitted'], ['removed', 'removed'], ['reappeared', 'reappeared']]) {
+    const count = counts?.[status] || 0;
+    const bar = $(`progress-${id}`);
+    bar.max = stats?.total || 1;
+    bar.value = count;
+    message(`progress-count-${id}`, String(count));
+  }
+}
+function setView(user) {
+  const identityChanged = currentUser?.id !== user?.id;
+  if (identityChanged || viewRecovering !== recovering) { revision++; pendingEntries.clear(); }
+  viewRecovering = recovering;
+  if (identityChanged) {
+    lastSearch = null; dashboardCounts = null;
+    dateDrafts.clear();
+    $('checklist-search').value = '';
+    $('checklist-filter').value = 'all';
+    $('account-password-form').reset();
+    message('account-status', '');
+    message('mail-connect-status', '');
+    mailReadSequence++;
+    $('mail-connections').replaceChildren();
+    $('mail-recent').replaceChildren();
+    $('mail-links').replaceChildren();
+    $('mail-link-entry').replaceChildren();
+    sharedReadSequence++;
+    profileSequence++;
+    featureSequence++;
+    if (browserJobTimer) clearTimeout(browserJobTimer);
+    browserJobTimer = null;
+    $('browser-jobs').hidden = true;
+    $('browser-jobs-list').replaceChildren();
+    message('browser-jobs-status', '');
+    for (const id of ['shared-nav', 'profile-card', 'pip-requests', 'connected-mail-card']) $(id).hidden = true;
+    message('features-status', '');
+    sharedDraftId = null;
+    $('shared-form').reset();
+    $('shared-entry').replaceChildren();
+    $('shared-requests').replaceChildren();
+    message('shared-preview', ''); message('shared-status', '');
+    $('profile-form').reset();
+    for (const id of ['profile-names', 'profile-locations', 'profile-addresses']) $(id).value = '';
+    $('profile-consent').checked = false;
+    for (const id of ['profile-show', 'profile-save', 'profile-delete', 'profile-search']) $(id).disabled = false;
+    message('profile-status', '');
+    $('shared-send').hidden = true;
+    $('mail-google').hidden = true; $('mail-microsoft').hidden = true;
+    $('mail-connect-consent').checked = false;
+    for (const id of ['search-form', 'mail-form', 'ask-form']) $(id).reset();
+    for (const id of ['search-status', 'mail-status', 'mail-result', 'ask-status', 'ask-result']) message(id, '');
+    $('search-results').replaceChildren();
+  }
+  currentUser = user;
+  message('account-email', user?.email || '');
+  message('account-id', user?.id || '');
+  $('auth').hidden = !!user || recovering;
+  setAccountView();
+  $('recovery').hidden = !recovering;
+  $('signout').hidden = !user;
+  $('dashboard-nav').hidden = !user || recovering;
+  $('landing-intro').hidden = !!user && !recovering;
+  $('entries').replaceChildren();
+  $('entry-form').reset();
+  checklistEntries = null;
+  loadSequence++;
+  message('next-step-title', 'Getting your checklist ready');
+  message('next-step-detail', user && !recovering ? 'Loading your next step…' : '');
+  dashboardCounts = null;
+  renderStats(null);
+  message('entries-status', '');
+  if (user && !recovering) { loadEntries(revision); loadFeatures(revision); handleMailCallback(); }
+}
+setAuthMode(signupMode);
+window.addEventListener('hashchange', setAccountView);
+function text(tag, value) {
+  const node = document.createElement(tag);
+  node.textContent = value;
+  return node;
+}
+function link(label, value) {
+  const href = safeUrl(value);
+  if (!href) return text('span', `${label}: invalid URL`);
+  const a = text('a', label);
+  a.href = href; a.target = '_blank'; a.rel = 'noopener noreferrer';
+  return a;
+}
+
+if (!url || !key) {
+  message('auth-status', 'Account setup is incomplete. Contact the site administrator.');
+  $('auth-form').hidden = true;
+} else {
+  const rejectedCallback = rejectImplicitCallback(location.href);
+  if (rejectedCallback !== null) {
+    history.replaceState(null, '', rejectedCallback);
+    message('auth-status', 'This sign-in link is no longer supported. Request a new link in this browser.');
+  }
+  const supabase = createClient(url, key, {
+    auth: { flowType: 'pkce', detectSessionInUrl: true }
+  });
+  let captchaToken = null;
+  let captchaWidget = null;
+  let authBusy = false;
+  let authRevision = 0;
+  let enrollmentId = null;
+
+  function clearEnrollment() {
+    enrollmentId = null;
+    $('mfa-enrollment').hidden = true;
+    $('mfa-qr').removeAttribute('src');
+    message('mfa-secret', '');
+    $('mfa-enroll-code').value = '';
+  }
+  function showFactors(id, factors) {
+    $(id).replaceChildren();
+    factors.forEach((factor, index) => {
+      const option = text('option', factor.friendly_name || `Authenticator ${index + 1}`);
+      option.value = factor.id;
+      $(id).append(option);
+    });
+    if (factors.length) $(id).value = factors[0].id;
+  }
+  async function refreshMfaSettings(viewRevision) {
+    $('mfa-enable').hidden = true;
+    $('mfa-enabled').hidden = true;
+    message('mfa-settings-status', 'Checking two-factor authentication…');
+    try {
+      const { data, error } = await supabase.auth.mfa.listFactors();
+      if (viewRevision !== revision) return;
+      if (error || !data || !Array.isArray(data.all)) throw new Error('Factor lookup failed');
+      const verified = data.all.filter(factor => factor.status === 'verified');
+      if (verified.some(factor => factor.factor_type !== 'totp')) {
+        return message('mfa-settings-status', 'This account has an unsupported authentication factor. Contact support before changing it.');
+      }
+      showFactors('mfa-settings-factor', verified);
+      $('mfa-enabled').hidden = !verified.length;
+      $('mfa-enable').hidden = !!verified.length;
+      message('mfa-settings-status', verified.length ? 'Two-factor authentication is enabled.' : 'Two-factor authentication is not enabled.');
+    } catch {
+      if (viewRevision === revision) message('mfa-settings-status', 'Could not check two-factor authentication. Reload and try again.');
+    }
+  }
+  async function checkMfa(session, checkRevision) {
+    if (!session?.user) {
+      $('mfa-auth').hidden = true;
+      setView(null);
+      return;
+    }
+    $('auth').hidden = true;
+    $('recovery').hidden = true;
+    $('mfa-auth').hidden = false;
+    $('mfa-challenge-form').hidden = true;
+    $('mfa-retry').hidden = true;
+    message('mfa-auth-status', 'Checking account security…');
+    try {
+      if (typeof session.access_token !== 'string' || !session.access_token) throw new Error('Missing access token');
+      const { data, error } = await supabase.auth.mfa.getAuthenticatorAssuranceLevel(session.access_token);
+      if (checkRevision !== authRevision) return;
+      if (error || !data || ![null, 'aal1', 'aal2'].includes(data.currentLevel) ||
+          ![null, 'aal1', 'aal2'].includes(data.nextLevel)) throw new Error('Assurance check failed');
+      const currentLevel = data.currentLevel || 'aal1';
+      const nextLevel = data.nextLevel || 'aal1';
+      if (currentLevel === 'aal1' && nextLevel === 'aal2') {
+        const factors = await supabase.auth.mfa.listFactors();
+        if (checkRevision !== authRevision) return;
+        if (factors.error || !Array.isArray(factors.data?.all)) throw new Error('Factor lookup failed');
+        const totp = factors.data.all.filter(factor => factor.status === 'verified' && factor.factor_type === 'totp');
+        if (!totp.length) throw new Error('No supported verified factor');
+        showFactors('mfa-challenge-factor', totp);
+        $('mfa-challenge-form').hidden = false;
+        message('mfa-auth-status', '');
+        return;
+      }
+      $('mfa-auth').hidden = true;
+      setView(session.user);
+      if (!recovering) refreshMfaSettings(revision);
+    } catch {
+      if (checkRevision !== authRevision) return;
+      $('mfa-retry').hidden = false;
+      message('mfa-auth-status', 'Could not verify account security. Try again or sign out.');
+    }
+  }
+  $('mfa-retry').addEventListener('click', async () => {
+    const checkRevision = ++authRevision;
+    try {
+      const { data, error } = await supabase.auth.getSession();
+      if (checkRevision !== authRevision) return;
+      if (error) throw error;
+      await checkMfa(data.session, checkRevision);
+    } catch {
+      if (checkRevision === authRevision) message('mfa-auth-status', 'Could not verify account security. Try again or sign out.');
+    }
+  });
+  $('mfa-signout').addEventListener('click', async () => {
+    const { error } = await supabase.auth.signOut();
+    if (error) message('mfa-auth-status', `Could not sign out: ${error.message}`);
+  });
+  $('mfa-challenge-form').addEventListener('submit', async event => {
+    event.preventDefault();
+    const checkRevision = authRevision;
+    const button = event.currentTarget.querySelector('button');
+    button.disabled = true;
+    message('mfa-auth-status', 'Verifying…');
+    try {
+      const { error } = await supabase.auth.mfa.challengeAndVerify({
+        factorId: $('mfa-challenge-factor').value, code: $('mfa-challenge-code').value.trim(),
+      });
+      if (checkRevision !== authRevision) return;
+      $('mfa-challenge-code').value = '';
+      if (error) return message('mfa-auth-status', 'Verification failed. Check your code and try again.');
+      message('mfa-auth-status', 'Verified. Opening your account…');
+    } catch {
+      if (checkRevision === authRevision) message('mfa-auth-status', 'Verification is unavailable. Try again.');
+    } finally { button.disabled = false; }
+  });
+  $('mfa-enable').addEventListener('click', async event => {
+    const viewRevision = revision;
+    event.currentTarget.disabled = true;
+    message('mfa-settings-status', 'Preparing authenticator setup…');
+    try {
+      const factors = await supabase.auth.mfa.listFactors();
+      if (viewRevision !== revision) return;
+      if (factors.error || !Array.isArray(factors.data?.all)) throw new Error('Factor lookup failed');
+      if (factors.data.all.some(factor => factor.status === 'verified')) {
+        await refreshMfaSettings(viewRevision);
+        return;
+      }
+      for (const factor of factors.data.all.filter(factor => factor.status === 'unverified' && factor.factor_type === 'totp')) {
+        const { error } = await supabase.auth.mfa.unenroll({ factorId: factor.id });
+        if (viewRevision !== revision) return;
+        if (error) throw error;
+      }
+      const { data, error } = await supabase.auth.mfa.enroll({ factorType: 'totp', friendlyName: 'Pryvate authenticator' });
+      if (viewRevision !== revision) return;
+      if (error || !data?.id || !data.totp?.secret || !data.totp.qr_code?.startsWith('data:image/svg+xml')) throw new Error('Enrollment failed');
+      enrollmentId = data.id;
+      $('mfa-qr').src = data.totp.qr_code;
+      message('mfa-secret', data.totp.secret);
+      $('mfa-enrollment').hidden = false;
+      $('mfa-enable').hidden = true;
+      message('mfa-settings-status', 'Confirm the code to finish setup.');
+    } catch {
+      if (viewRevision === revision) message('mfa-settings-status', 'Could not start authenticator setup. Try again.');
+    } finally { event.currentTarget.disabled = false; }
+  });
+  $('mfa-enroll-form').addEventListener('submit', async event => {
+    event.preventDefault();
+    if (!enrollmentId) return;
+    const viewRevision = revision;
+    const button = event.currentTarget.querySelector('button');
+    button.disabled = true;
+    try {
+      const { error } = await supabase.auth.mfa.challengeAndVerify({
+        factorId: enrollmentId, code: $('mfa-enroll-code').value.trim(),
+      });
+      $('mfa-enroll-code').value = '';
+      if (viewRevision !== revision) return;
+      if (error) return message('mfa-settings-status', 'Verification failed. Check your code and try again.');
+      clearEnrollment();
+      await refreshMfaSettings(viewRevision);
+    } catch {
+      if (viewRevision === revision) message('mfa-settings-status', 'Verification is unavailable. Try again.');
+    } finally { button.disabled = false; }
+  });
+  $('mfa-cancel').addEventListener('click', async event => {
+    if (!enrollmentId) return;
+    const viewRevision = revision;
+    event.currentTarget.disabled = true;
+    try {
+      const { error } = await supabase.auth.mfa.unenroll({ factorId: enrollmentId });
+      if (viewRevision !== revision) return;
+      if (error) throw error;
+      clearEnrollment();
+      await refreshMfaSettings(viewRevision);
+    } catch {
+      if (viewRevision === revision) message('mfa-settings-status', 'Could not cancel setup. Try again.');
+    } finally { event.currentTarget.disabled = false; }
+  });
+  $('mfa-disable').addEventListener('click', async event => {
+    if (!confirm('Remove this authenticator? Your account will no longer require it when signing in.')) return;
+    const viewRevision = revision;
+    event.currentTarget.disabled = true;
+    try {
+      const { error } = await supabase.auth.mfa.unenroll({ factorId: $('mfa-settings-factor').value });
+      if (viewRevision !== revision) return;
+      if (error) throw error;
+      await refreshMfaSettings(viewRevision);
+    } catch {
+      if (viewRevision === revision) message('mfa-settings-status', 'Could not remove the authenticator. Try again.');
+    } finally { event.currentTarget.disabled = false; }
+  });
+  if (turnstileKey) {
+    const script = document.createElement('script');
+    script.src = 'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit';
+    script.async = true;
+    script.onload = () => {
+      captchaWidget = window.turnstile.render('#auth-captcha', {
+        sitekey: turnstileKey,
+        callback: token => { captchaToken = token; message('auth-status', ''); },
+        'expired-callback': () => { captchaToken = null; },
+        'error-callback': () => { captchaToken = null; message('auth-status', 'Security verification failed. Please reload and try again.'); }
+      });
+    };
+    script.onerror = () => message('auth-status', 'Could not load security verification. Please reload and try again.');
+    document.head.append(script);
+  }
+  async function authRequest(action) {
+    if (authBusy) return;
+    if (turnstileKey && !captchaToken) return message('auth-status', 'Complete the security verification first.');
+    authBusy = true;
+    const buttons = $('auth-form').querySelectorAll('button');
+    buttons.forEach(button => { button.disabled = true; });
+    try {
+      await action(captchaToken);
+    } catch {
+      message('auth-status', 'Authentication is temporarily unavailable. Please try again.');
+    } finally {
+      captchaToken = null;
+      if (captchaWidget !== null) window.turnstile.reset(captchaWidget);
+      authBusy = false;
+      buttons.forEach(button => { button.disabled = false; });
+    }
+  }
+  function renderEntries() {
+    if (!checklistEntries) return;
+    dashboardCounts = countStatuses(checklistEntries);
+    renderStats(dashboardCounts);
+    const step = nextStep(checklistEntries);
+    message('next-step-title', step.title);
+    message('next-step-detail', step.detail);
+    const list = $('entries'); list.replaceChildren();
+    const filtered = filterEntries(checklistEntries, $('checklist-search').value, $('checklist-filter').value || 'all');
+    if (!checklistEntries.length) list.append(text('li', 'Your checklist is empty. Add a broker above to get started.'));
+    else if (!filtered.length) list.append(text('li', 'No brokers match these filters.'));
+    for (const entry of filtered) {
+      const item = document.createElement('li');
+      item.append(text('strong', entry.broker), document.createTextNode(' · '), link('Official opt-out', entry.optout_url));
+      if (entry.listing_url) item.append(document.createTextNode(' · '), link('Listing', entry.listing_url));
+      const controls = document.createElement('div'); controls.className = 'entry-controls';
+      const select = document.createElement('select'); select.setAttribute('aria-label', `Status for ${entry.broker}`);
+      for (const status of statuses) { const option = text('option', status); option.value = status; select.append(option); }
+      select.value = entry.status;
+      const dateLabel = document.createElement('label');
+      dateLabel.append(text('span', 'Follow-up date'));
+      const date = document.createElement('input'); date.type = 'date'; date.value = dateDrafts.get(entry.id) ?? entry.follow_up_date ?? '';
+      date.setAttribute('aria-label', `Follow-up date for ${entry.broker}`);
+      date.addEventListener('input', () => dateDrafts.set(entry.id, date.value));
+      dateLabel.append(date);
+      const save = text('button', 'Save date'); save.type = 'button'; save.className = 'secondary';
+      const remove = text('button', 'Remove'); remove.type = 'button'; remove.className = 'secondary';
+      const setBusy = busy => { for (const control of [select, date, save, remove]) control.disabled = busy; };
+      setBusy(pendingEntries.has(entry.id));
+      async function updateEntry(values, success) {
+        if (pendingEntries.has(entry.id)) return;
+        const viewRevision = revision;
+        pendingEntries.add(entry.id);
+        setBusy(true);
+        try {
+          const { data: updated, error } = await supabase.from('pryvate_checklist').update({ ...values, updated_at: new Date().toISOString() }).eq('id', entry.id).select('id').maybeSingle();
+          if (viewRevision !== revision) return;
+          if (error || !updated) {
+            select.value = entry.status;
+            return message('entries-status', `Could not update: ${error?.message || 'Entry is no longer available.'}`);
+          }
+          const current = checklistEntries?.find(item => item.id === entry.id);
+          if (current) Object.assign(current, values);
+          if ('follow_up_date' in values) dateDrafts.delete(entry.id);
+          message('entries-status', success);
+        } catch {
+          if (viewRevision === revision) { select.value = entry.status; message('entries-status', 'Could not update your checklist. Please try again.'); }
+        } finally {
+          if (viewRevision === revision) { pendingEntries.delete(entry.id); renderEntries(); }
+        }
+      }
+      select.addEventListener('change', () => updateEntry({ status: select.value }, 'Status updated.'));
+      save.addEventListener('click', () => updateEntry({ follow_up_date: date.value || null }, 'Follow-up date saved.'));
+      remove.addEventListener('click', async () => {
+        if (pendingEntries.has(entry.id)) return;
+        if (!confirm(`Remove ${entry.broker} from your checklist?`)) return;
+        const viewRevision = revision;
+        pendingEntries.add(entry.id);
+        setBusy(true);
+        try {
+          const { data: deleted, error } = await supabase.from('pryvate_checklist').delete().eq('id', entry.id).select('id').maybeSingle();
+          if (viewRevision !== revision) return;
+          if (error || !deleted) return message('entries-status', `Could not remove: ${error?.message || 'Entry is no longer available.'}`);
+          checklistEntries = checklistEntries.filter(item => item.id !== entry.id);
+          populateSharedEntries();
+          dateDrafts.delete(entry.id);
+          message('entries-status', 'Entry removed.');
+        } catch {
+          if (viewRevision === revision) message('entries-status', 'Could not remove the entry. Please try again.');
+        } finally {
+          if (viewRevision === revision) { pendingEntries.delete(entry.id); renderEntries(); }
+        }
+      });
+      controls.append(select, dateLabel, save, remove); item.append(controls); list.append(item);
+    }
+  }
+  for (const id of ['checklist-search', 'checklist-filter']) $(id).addEventListener(id === 'checklist-search' ? 'input' : 'change', renderEntries);
+  $('next-step-link').addEventListener('click', () => {
+    $('checklist-search').value = ''; $('checklist-filter').value = 'all'; renderEntries();
+  });
+  $('suggested-questions').addEventListener('click', event => {
+    const button = event.target.closest('button[data-question]');
+    if (!button) return;
+    $('question').value = button.dataset.question;
+    $('question').focus();
+  });
+  loadEntries = async function (viewRevision) {
+    const sequence = ++loadSequence;
+    message('entries-status', 'Loading your checklist…');
+    let data, error;
+    try {
+      ({ data, error } = await supabase.from('pryvate_checklist').select('*').order('created_at', { ascending: false }).limit(200));
+    } catch {
+      error = { message: 'Please try again.' };
+    }
+    if (viewRevision !== revision || sequence !== loadSequence) return;
+    if (error) {
+      checklistEntries = null; dashboardCounts = null; renderStats(null);
+      message('next-step-title', 'Checklist unavailable');
+      message('next-step-detail', 'Please try again later.');
+      return message('entries-status', `Could not load checklist: ${error.message}`);
+    }
+    checklistEntries = data;
+    renderEntries();
+    populateSharedEntries();
+    message('entries-status', data.length === 200 ? 'Showing the most recent 200 entries.' : '');
+  }
+  $('auth-form').addEventListener('submit', event => {
+    event.preventDefault();
+    authRequest(async token => {
+      const creating = signupMode;
+      message('auth-status', creating ? 'Creating account…' : 'Signing in…');
+      const credentials = { email: $('email').value.trim(), password: $('password').value };
+      const { error } = creating
+        ? await supabase.auth.signUp({ ...credentials, options: { emailRedirectTo: location.origin + '/', captchaToken: token || undefined } })
+        : await supabase.auth.signInWithPassword({ ...credentials, options: { captchaToken: token || undefined } });
+      $('password').value = '';
+      message('auth-status', error ? error.message : creating ? 'If the account can be created, open the confirmation link in this same browser.' : '');
+    });
+  });
+  $('auth-form').addEventListener('input', () => message('auth-status', ''));
+  $('signup').addEventListener('click', () => setAuthMode(!signupMode));
+  $('reset').addEventListener('click', () => {
+    message('auth-status', '');
+    if (!$('email').reportValidity()) return;
+    authRequest(async token => {
+      const { error } = await supabase.auth.resetPasswordForEmail($('email').value.trim(), { redirectTo: location.origin + '/', captchaToken: token || undefined });
+      message('auth-status', error ? error.message : 'If the account exists, open the reset link in this same browser.');
+    });
+  });
+  $('recovery-form').addEventListener('submit', async event => {
+    event.preventDefault();
+    const { error } = await supabase.auth.updateUser({ password: $('new-password').value });
+    $('new-password').value = '';
+    if (error) return message('recovery-status', error.message);
+    recovering = false; message('recovery-status', ''); setView(currentUser);
+  });
+  $('signout').addEventListener('click', async () => {
+    const { error } = await supabase.auth.signOut();
+    if (error) message($('account').hidden ? 'entries-status' : 'account-status', `Could not sign out: ${error.message}`);
+  });
+  $('account-password-form').addEventListener('submit', async event => {
+    event.preventDefault();
+    if ($('account-password').value !== $('account-password-confirm').value) {
+      return message('account-status', 'Passwords do not match.');
+    }
+    const viewRevision = revision;
+    const button = event.currentTarget.querySelector('button');
+    button.disabled = true;
+    message('account-status', 'Updating password…');
+    try {
+      const { error } = await supabase.auth.updateUser({ password: $('account-password').value });
+      if (viewRevision !== revision) return;
+      if (error) return message('account-status', `Could not update password: ${error.message}`);
+      $('account-password-form').reset();
+      message('account-status', 'Password updated.');
+    } catch {
+      if (viewRevision === revision) message('account-status', 'Could not update password. Please try again.');
+    } finally { button.disabled = false; }
+  });
+  $('entry-form').addEventListener('submit', async event => {
+    event.preventDefault();
+    const optout = safeUrl($('optout').value), listing = $('listing').value.trim();
+    if (!optout || (listing && !safeUrl(listing))) return message('entries-status', 'Use HTTPS URLs without credentials.');
+    const broker = $('broker').value.trim();
+    if (!broker) return message('entries-status', 'Enter a broker name.');
+    const viewRevision = revision;
+    const button = event.currentTarget.querySelector('button'); button.disabled = true;
+    try {
+      const { error } = await supabase.from('pryvate_checklist').insert({ broker, optout_url: optout, listing_url: listing ? safeUrl(listing) : '', follow_up_date: $('follow-up').value || null });
+      if (viewRevision !== revision) return;
+      if (error) return message('entries-status', `Could not add broker: ${error.message}`);
+      $('entry-form').reset(); loadEntries(viewRevision);
+    } catch {
+      if (viewRevision === revision) message('entries-status', 'Could not add broker. Please try again.');
+    } finally { button.disabled = false; }
+  });
+  async function pipRequest(path, body) {
+    const { data: { session }, error } = await supabase.auth.getSession();
+    if (error || !session) throw new Error('Sign in to use Pip.');
+    const requestRevision = revision;
+    async function send(endpoint, payload) {
+      const { data: { session: active }, error: sessionError } = await supabase.auth.getSession();
+      if (sessionError || !active || active.user.id !== session.user.id || revision !== requestRevision) {
+        throw new Error('Your session changed. Please try again.');
+      }
+      const response = await fetch(endpoint, { method: 'POST', headers: {
+        'Content-Type': 'application/json', 'Authorization': `Bearer ${active.access_token}`
+      }, body: JSON.stringify(payload) });
+      if (!response.headers.get('content-type')?.toLowerCase().includes('application/json')) {
+        throw new Error(response.status === 429 ? 'Too many requests; please wait.' : 'Pip is temporarily unavailable.');
+      }
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.error || 'Pip could not complete the request.');
+      return result;
+    }
+    let result = await send(path, body);
+    if (!result.job) return result;
+    const id = result.job;
+    for (let i = 0; i < 48; i++) {
+      await new Promise(resolve => setTimeout(resolve, 5000));
+      result = await send('/api/job', { id });
+      if (!result.pending) return result;
+    }
+    throw new Error('Pip took too long. Please try again.');
+  }
+  const browserJobLabels = {
+    queued: 'Waiting for Pulsar',
+    running: 'Pip is running the local mock',
+    awaiting_review: 'Ready for your review',
+    approved: 'Approved; completing the local mock',
+    rejected: 'Declined; nothing submitted',
+    completed: 'Mock request received; removal is not confirmed',
+    failed: 'Mock run failed; no broker was contacted'
+  };
+  loadBrowserJobs = async function (viewRevision) {
+    try {
+      const { jobs } = await pipRequest('/api/browser-jobs/list', {});
+      if (viewRevision !== revision || !Array.isArray(jobs)) return;
+      const list = $('browser-jobs-list');
+      list.replaceChildren();
+      for (const job of jobs) {
+        const item = text('li', `${browserJobLabels[job.state] || 'Status unavailable'} · ${job.id}`);
+        if (job.state === 'awaiting_review') {
+          const actions = document.createElement('div');
+          actions.className = 'actions';
+          for (const [approve, label] of [[true, 'Approve mock submission'], [false, 'Reject']]) {
+            const button = text('button', label);
+            button.type = 'button';
+            button.className = approve ? '' : 'secondary';
+            button.addEventListener('click', async () => {
+              if (approve && !confirm('Approve submission to the local mock page only? No broker website will be contacted.')) return;
+              button.disabled = true;
+              try {
+                await pipRequest('/api/browser-jobs/review', { id: job.id, approve });
+                if (viewRevision === revision) await loadBrowserJobs(viewRevision);
+              } catch (error) {
+                if (viewRevision === revision) message('browser-jobs-status', error.message);
+              } finally { button.disabled = false; }
+            });
+            actions.append(button);
+          }
+          item.append(actions);
+        }
+        list.append(item);
+      }
+      if (!jobs.length) list.append(text('li', 'No mock runs yet.'));
+      message('browser-jobs-status', '');
+      if (browserJobTimer) clearTimeout(browserJobTimer);
+      browserJobTimer = jobs.some(job => ['queued', 'running', 'awaiting_review', 'approved'].includes(job.state))
+        ? setTimeout(() => loadBrowserJobs(revision), 20000) : null;
+    } catch (error) {
+      if (viewRevision === revision) message('browser-jobs-status', error.message);
+      if (browserJobTimer) clearTimeout(browserJobTimer);
+      browserJobTimer = null;
+    }
+  };
+  $('browser-job-start').addEventListener('click', async event => {
+    const button = event.currentTarget;
+    button.disabled = true;
+    message('browser-jobs-status', 'Adding a local mock run…');
+    try {
+      await pipRequest('/api/browser-jobs/create', {});
+      if (currentUser) await loadBrowserJobs(revision);
+    } catch (error) { message('browser-jobs-status', error.message); }
+    finally { button.disabled = false; }
+  });
+  $('browser-job-refresh').addEventListener('click', () => loadBrowserJobs(revision));
+  loadFeatures = async function (viewRevision) {
+    const sequence = ++featureSequence;
+    try {
+      const features = await pipRequest('/api/features', {});
+      if (viewRevision !== revision || sequence !== featureSequence) return;
+      for (const id of ['shared-nav', 'profile-card', 'pip-requests']) $(id).hidden = features.shared_mailbox !== true;
+      $('connected-mail-card').hidden = features.connected_mail !== true;
+      $('browser-jobs').hidden = features.browser_queue !== true;
+      message('features-status', '');
+      if (features.browser_queue === true) loadBrowserJobs(viewRevision);
+    } catch {
+      if (viewRevision === revision && sequence === featureSequence) {
+        for (const id of ['shared-nav', 'profile-card', 'pip-requests', 'connected-mail-card']) $(id).hidden = true;
+        $('browser-jobs').hidden = true;
+        message('features-status', 'Optional features are temporarily unavailable. Refresh to try again.');
+      }
+    }
+  };
+  function showSharedDraft(id, draft) {
+    sharedDraftId = id;
+    message('shared-preview', `From: ${draft.from}\nTo: ${draft.to}\nSubject: ${draft.subject}\n\n${draft.body}`);
+    $('shared-send').hidden = false;
+  }
+  function profileValues(id) {
+    return $(id).value.split('\n').map(value => value.trim()).filter(Boolean);
+  }
+  function profileBusy(busy) {
+    for (const id of ['profile-show', 'profile-save', 'profile-delete', 'profile-search']) $(id).disabled = busy;
+  }
+  $('profile-show').addEventListener('click', async () => {
+    const viewRevision = revision, sequence = ++profileSequence;
+    profileBusy(true);
+    try {
+      const { profile } = await pipRequest('/api/shared/profile/get', {});
+      if (viewRevision !== revision || sequence !== profileSequence) return;
+      for (const field of ['names', 'locations', 'addresses']) $(`profile-${field}`).value = (profile?.[field] || []).join('\n');
+      $('profile-consent').checked = false;
+      message('profile-status', profile ? 'Profile loaded.' : 'No profile saved yet.');
+    } catch (error) { if (viewRevision === revision && sequence === profileSequence) message('profile-status', error.message); }
+    finally { if (sequence === profileSequence) profileBusy(false); }
+  });
+  $('profile-form').addEventListener('submit', async event => {
+    event.preventDefault();
+    const viewRevision = revision, sequence = ++profileSequence;
+    profileBusy(true);
+    try {
+      const profile = { names: profileValues('profile-names'), locations: profileValues('profile-locations'),
+        addresses: profileValues('profile-addresses') };
+      const result = await pipRequest('/api/shared/profile/save', { profile, consent: $('profile-consent').checked === true });
+      if (viewRevision === revision && sequence === profileSequence) message('profile-status', result.message);
+    } catch (error) { if (viewRevision === revision && sequence === profileSequence) message('profile-status', error.message); }
+    finally { if (sequence === profileSequence) profileBusy(false); }
+  });
+  $('profile-delete').addEventListener('click', async () => {
+    if (!confirm('Delete your saved matching profile? Older backups may retain copies.')) return;
+    const viewRevision = revision, sequence = ++profileSequence;
+    profileBusy(true);
+    try {
+      const result = await pipRequest('/api/shared/profile/delete', {});
+      if (viewRevision !== revision || sequence !== profileSequence) return;
+      $('profile-form').reset();
+      message('profile-status', result.message);
+    } catch (error) { if (viewRevision === revision && sequence === profileSequence) message('profile-status', error.message); }
+    finally { if (sequence === profileSequence) profileBusy(false); }
+  });
+  $('profile-search').addEventListener('click', () => {
+    const name = profileValues('profile-names')[0];
+    if (!name) return message('profile-status', 'Enter a name first.');
+    $('search-name').value = name;
+    $('search-place').value = profileValues('profile-locations')[0] || '';
+    $('search-tool').open = true;
+    location.hash = '#pip-tools';
+    $('search-name').focus();
+    message('profile-status', 'Review the search and consent before sending it to Tavily. Addresses are not included.');
+  });
+  function populateSharedEntries() {
+    const choices = $('shared-entry'); choices.replaceChildren();
+    const placeholder = text('option', 'Select a Whitepages or Spokeo entry'); placeholder.value = ''; choices.append(placeholder);
+    for (const entry of checklistEntries || []) {
+      if (!['whitepages', 'spokeo'].includes(entry.broker.trim().toLowerCase()) || !entry.listing_url) continue;
+      const option = text('option', `${entry.broker} — ${entry.listing_url}`); option.value = entry.id; choices.append(option);
+    }
+  }
+  async function loadShared(viewRevision) {
+    const sequence = ++sharedReadSequence;
+    const result = await pipRequest('/api/shared/list', {});
+    if (viewRevision !== revision || sequence !== sharedReadSequence) return;
+    const list = $('shared-requests'); list.replaceChildren();
+    for (const request of result.requests) {
+      const labels = {
+        prepared: 'Ready to review', initial_sending: 'Sending', waiting: `Waiting; follow-up after ${request.due_at?.slice(0, 10)}`,
+        followup_sending: 'Sending follow-up', followup_sent: 'Follow-up sent; monitoring continues',
+        review: 'Reply needs review; contact privacy@pryvate.me', uncertain: 'Delivery uncertain; contact privacy@pryvate.me',
+        cancelled: 'Cancelled'
+      };
+      const item = text('li', `${request.broker}: ${labels[request.state] || 'Status unavailable'} (request ${request.id}) `);
+      const hints = {
+        page_found: 'Listing URL returned a page; verify it yourself.',
+        not_found: 'Listing URL returned not found; removal is not verified.',
+        page_returned: 'Listing URL returned a page after a not-found response; possible reappearance, verify it yourself.',
+        unknown: 'Listing check was inconclusive.'
+      };
+      if (request.listing_hint && hints[request.listing_hint]) {
+        item.append(text('p', `${hints[request.listing_hint]} Checked ${request.listing_checked_at?.slice(0, 10) || 'recently'}.`));
+      }
+      if (request.state === 'prepared') {
+        const preview = text('button', 'Review draft'); preview.type = 'button'; preview.className = 'secondary';
+        preview.addEventListener('click', async () => {
+          preview.disabled = true;
+          try {
+            const data = await pipRequest('/api/shared/preview', { id: request.id });
+            if (viewRevision === revision && sequence === sharedReadSequence) showSharedDraft(request.id, data.draft);
+          } catch (error) { if (viewRevision === revision) message('shared-status', error.message); }
+          finally { preview.disabled = false; }
+        });
+        item.append(preview);
+      }
+      if (['prepared', 'waiting', 'followup_sent', 'review'].includes(request.state)) {
+        const cancel = text('button', 'Cancel'); cancel.type = 'button'; cancel.className = 'secondary';
+        cancel.addEventListener('click', async () => {
+          if (!confirm('Cancel this request and stop any future monitoring and follow-up? Emails already sent cannot be recalled.')) return;
+          cancel.disabled = true;
+          try {
+            await pipRequest('/api/shared/cancel', { id: request.id });
+            if (viewRevision !== revision) return;
+            if (sharedDraftId === request.id) { sharedDraftId = null; $('shared-send').hidden = true; message('shared-preview', ''); }
+            await loadShared(viewRevision);
+            if (viewRevision === revision) message('shared-status', 'Request cancelled.');
+          } catch (error) { if (viewRevision === revision) message('shared-status', error.message); }
+          finally { cancel.disabled = false; }
+        });
+        item.append(cancel);
+      }
+      list.append(item);
+    }
+    if (!result.requests.length) list.append(text('li', 'No shared-mailbox requests.'));
+    message('shared-status', result.monitor_available && result.listing_monitor_available
+      ? 'Pip is monitoring active requests and listing URLs.'
+      : 'Monitoring is unavailable; new sends are disabled.');
+  }
+  $('shared-show').addEventListener('click', async () => {
+    const viewRevision = revision;
+    try { await loadShared(viewRevision); }
+    catch (error) { if (viewRevision === revision) message('shared-status', error.message); }
+  });
+  $('shared-form').addEventListener('submit', async event => {
+    event.preventDefault();
+    const viewRevision = revision;
+    const button = event.currentTarget.querySelector('button'); button.disabled = true;
+    sharedDraftId = null; $('shared-send').hidden = true; message('shared-preview', '');
+    try {
+      const data = await pipRequest('/api/shared/prepare', { checklist_id: $('shared-entry').value,
+        name: $('shared-name').value, place: $('shared-place').value, verified: $('shared-consent').checked === true,
+        consent: $('shared-consent').checked === true });
+      if (viewRevision !== revision) return;
+      showSharedDraft(data.id, data.draft);
+      message('shared-status', 'Review the request before sending. Pip will monitor replies and may send one follow-up.');
+    } catch (error) { if (viewRevision === revision) message('shared-status', error.message); }
+    finally { button.disabled = false; }
+  });
+  $('shared-send').addEventListener('click', async () => {
+    if (!sharedDraftId || !confirm('Send this request and authorize one automatic follow-up after 14 days?')) return;
+    const viewRevision = revision, id = sharedDraftId;
+    sharedDraftId = null; $('shared-send').hidden = true;
+    message('shared-preview', ''); message('shared-status', 'Sending request…');
+    try {
+      const data = await pipRequest('/api/shared/send', { id, confirm: true });
+      if (viewRevision !== revision) return;
+      await loadShared(viewRevision);
+      if (viewRevision === revision) message('shared-status', data.message);
+    } catch {
+      if (viewRevision === revision) message('shared-status', 'Sending may have failed or completed. Show Pip’s requests and check the status before trying again.');
+    }
+  });
+  async function loadMailConnections(viewRevision) {
+    const data = await pipRequest('/api/mail/list', {});
+    if (viewRevision !== revision) return;
+    for (const provider of ['google', 'microsoft']) {
+      $(`mail-${provider}`).hidden = !data.providers.includes(provider);
+    }
+    const list = $('mail-connections'); list.replaceChildren();
+    for (const mailbox of data.mailboxes) {
+      const item = document.createElement('li');
+      item.append(text('span', `${mailbox.provider === 'google' ? 'Gmail' : 'Outlook'}: ${mailbox.address} `));
+      const recent = text('button', 'Show recent sent messages'); recent.type = 'button'; recent.className = 'secondary';
+      recent.addEventListener('click', async () => {
+        const sequence = ++mailReadSequence;
+        recent.disabled = true;
+        const messages = $('mail-recent'); messages.replaceChildren();
+        const choices = $('mail-link-entry'); choices.replaceChildren();
+        const placeholder = text('option', 'Select a checklist entry'); placeholder.value = ''; choices.append(placeholder);
+        for (const entry of checklistEntries || []) {
+          const option = text('option', entry.broker); option.value = entry.id; choices.append(option);
+        }
+        message('mail-connect-status', 'Loading sent messages…');
+        try {
+          const result = await pipRequest('/api/mail/recent', { mailbox_id: mailbox.id });
+          if (viewRevision !== revision || sequence !== mailReadSequence) return;
+          for (const entry of result.messages) {
+            const item = text('li', `${entry.subject || '(No subject)'} · ${entry.recipients.join(', ') || 'No recipient'} · ${entry.sent_at} `);
+            const link = text('button', 'Link to checklist'); link.type = 'button'; link.className = 'secondary';
+            link.addEventListener('click', async () => {
+              const checklistId = choices.value;
+              if (!checklistId) return message('mail-connect-status', 'Select a checklist entry first.');
+              if (!confirm('Link this sent conversation to the selected entry? No email or notification will be sent.')) return;
+              link.disabled = true;
+              try {
+                const linked = await pipRequest('/api/mail/link', { mailbox_id: mailbox.id, message_id: entry.id,
+                  checklist_id: checklistId, mode: 'reminder', consent: true });
+                if (viewRevision === revision && sequence === mailReadSequence) {
+                  message('mail-connect-status', `Conversation linked. Reminder date: ${linked.due_at.slice(0, 10)}. No notifications or monitoring yet.`);
+                }
+              } catch (error) {
+                if (viewRevision === revision && sequence === mailReadSequence) message('mail-connect-status', error.message);
+              } finally { link.disabled = false; }
+            });
+            item.append(link); messages.append(item);
+          }
+          if (!result.messages.length) messages.append(text('li', 'No recent sent messages.'));
+          message('mail-connect-status', 'Showing up to 10 recent sent messages. Linking does not enable monitoring or notifications yet.');
+        } catch (error) {
+          if (viewRevision === revision && sequence === mailReadSequence) message('mail-connect-status', error.message);
+        } finally { recent.disabled = false; }
+      });
+      const disconnect = text('button', 'Disconnect'); disconnect.type = 'button'; disconnect.className = 'secondary';
+      disconnect.addEventListener('click', async () => {
+        if (!confirm('Disconnect this mailbox from Pryvate? Google access will be revoked when possible.')) return;
+        mailReadSequence++;
+        $('mail-recent').replaceChildren();
+        disconnect.disabled = true;
+        try {
+          const result = await pipRequest('/api/mail/disconnect', { provider: mailbox.provider });
+          if (viewRevision !== revision) return;
+          await loadMailConnections(viewRevision);
+          if (viewRevision === revision) message('mail-connect-status', result.revoked
+            ? 'Disconnected from Pryvate and revoked Google access.'
+            : 'Disconnected from Pryvate. Revoke Pryvate’s access in your email provider’s security settings too.');
+        } catch (error) {
+          if (viewRevision === revision) message('mail-connect-status', error.message);
+        } finally { disconnect.disabled = false; }
+      });
+      item.append(recent, disconnect); list.append(item);
+    }
+    if (!data.mailboxes.length) list.append(text('li', 'No connected mailboxes.'));
+  }
+  $('mail-manage').addEventListener('click', async () => {
+    const viewRevision = revision;
+    try { await loadMailConnections(viewRevision); if (viewRevision === revision) message('mail-connect-status', ''); }
+    catch (error) { if (viewRevision === revision) message('mail-connect-status', error.message); }
+  });
+  $('mail-links-show').addEventListener('click', async () => {
+    const viewRevision = revision;
+    try {
+      const data = await pipRequest('/api/mail/linked', {});
+      if (viewRevision !== revision) return;
+      const list = $('mail-links'); list.replaceChildren();
+      if (!data.links.length) list.append(text('li', 'No conversation links.'));
+      for (const item of data.links) {
+        const name = checklistEntries?.find(entry => entry.id === item.checklist_id)?.broker || 'Checklist entry';
+        const row = document.createElement('li');
+        const label = text('span', '');
+        let monitoring = !!item.monitor_enabled;
+        const updateLabel = () => { label.textContent = `${name} · ${item.state} · ${item.due_at.slice(0, 10)} · monitoring ${monitoring ? 'on' : 'off'} `; };
+        updateLabel();
+        row.append(label);
+        if (item.state === 'pending') {
+          const check = text('button', 'Check for newer messages'); check.type = 'button'; check.className = 'secondary';
+          check.addEventListener('click', async () => {
+            check.disabled = true;
+            try {
+              const result = await pipRequest('/api/mail/check', { id: item.id });
+              if (viewRevision !== revision) return;
+              if (result.later_message) {
+                row.remove();
+                message('mail-connect-status', 'A later message was found; the reminder was stopped.');
+              } else {
+                message('mail-connect-status', monitoring
+                  ? 'No later message was found. Automatic monitoring remains enabled.'
+                  : 'No later message was found. Automatic monitoring is not enabled.');
+              }
+            } catch (error) {
+              if (viewRevision === revision) message('mail-connect-status', error.message);
+            } finally { check.disabled = false; }
+          });
+          const cancel = text('button', 'Cancel link'); cancel.type = 'button'; cancel.className = 'secondary';
+          cancel.addEventListener('click', async () => {
+            cancel.disabled = true;
+            try {
+              await pipRequest('/api/mail/unlink', { id: item.id });
+              if (viewRevision === revision) { row.remove(); message('mail-connect-status', 'Conversation link cancelled.'); }
+            } catch (error) {
+              if (viewRevision === revision) message('mail-connect-status', error.message);
+            } finally { cancel.disabled = false; }
+          });
+          row.append(check);
+          if (data.monitor_available || monitoring) {
+            const toggle = text('button', monitoring ? 'Stop monitoring' : 'Enable monitoring');
+            toggle.type = 'button'; toggle.className = 'secondary';
+            toggle.addEventListener('click', async () => {
+              const enabled = !monitoring;
+              if (enabled && !confirm('Allow Pryvate to periodically check this conversation for later messages? No email will be sent.')) return;
+              toggle.disabled = true;
+              try {
+                const result = await pipRequest('/api/mail/monitor', { id: item.id, enabled, consent: enabled });
+                if (viewRevision !== revision) return;
+                monitoring = result.monitor_enabled;
+                toggle.textContent = monitoring ? 'Stop monitoring' : 'Enable monitoring';
+                updateLabel();
+                message('mail-connect-status', monitoring ? 'Automatic monitoring enabled.' : 'Automatic monitoring stopped.');
+              } catch (error) {
+                if (viewRevision === revision) message('mail-connect-status', error.message);
+              } finally { toggle.disabled = false; }
+            });
+            row.append(toggle);
+          }
+          row.append(cancel);
+        }
+        list.append(row);
+      }
+    } catch (error) { if (viewRevision === revision) message('mail-connect-status', error.message); }
+  });
+  for (const provider of ['google', 'microsoft']) {
+    $(`mail-${provider}`).addEventListener('click', async event => {
+      if (!$('mail-connect-consent').checked) return message('mail-connect-status', 'Please confirm your consent first.');
+      const viewRevision = revision; event.currentTarget.disabled = true;
+      try {
+        const data = await pipRequest('/api/mail/start', { provider, consent: true });
+        if (viewRevision !== revision) return;
+        sessionStorage.setItem('pryvate-mail-oauth', JSON.stringify({ state: data.state, provider, user: currentUser.id }));
+        location.assign(data.url);
+      } catch (error) {
+        if (viewRevision === revision) message('mail-connect-status', error.message);
+      } finally { event.currentTarget.disabled = false; }
+    });
+  }
+  handleMailCallback = async function () {
+    if (!mailCallback) return;
+    const callback = mailCallback; mailCallback = null;
+    const viewRevision = revision;
+    let pending;
+    try { pending = JSON.parse(sessionStorage.getItem('pryvate-mail-oauth') || 'null'); }
+    catch { pending = null; }
+    sessionStorage.removeItem('pryvate-mail-oauth');
+    if (!pending || pending.user !== currentUser.id || pending.state !== callback.get('state')
+        || pending.provider !== callback.get('provider') || !callback.get('code')) {
+      return message('mail-connect-status', 'Mailbox authorization was cancelled or your account changed. Please start again.');
+    }
+    message('mail-connect-status', 'Connecting your mailbox…');
+    try {
+      await pipRequest('/api/mail/finish', { provider: pending.provider, state: pending.state, code: callback.get('code') });
+      if (viewRevision !== revision) return;
+      await loadMailConnections(viewRevision);
+      if (viewRevision === revision) message('mail-connect-status', 'Mailbox connected. Link a sent conversation to your checklist; automatic sending is not available.');
+    } catch (error) {
+      if (viewRevision === revision) message('mail-connect-status', error.message);
+    }
+  };
+  $('search-form').addEventListener('submit', async event => {
+    event.preventDefault(); const viewRevision = revision; lastSearch = null; $('search-results').replaceChildren();
+    const button = event.currentTarget.querySelector('button'); button.disabled = true;
+    message('search-status', 'Searching Tavily…');
+    const body = { name: $('search-name').value, place: $('search-place').value, broker: $('search-broker').value,
+      provider: 'tavily', consent: $('search-consent').checked, review: true };
+    try {
+      const data = await pipRequest('/api/search', body);
+      if (viewRevision !== revision) return;
+      lastSearch = { name: body.name, place: body.place, broker: body.broker,
+        results: data.results.slice(0, 10).map(({ title, snippet }) => ({ title, snippet })) };
+      for (const result of data.results) {
+        const item = document.createElement('li');
+        item.append(link(result.title, result.url), text('p', result.snippet)); $('search-results').append(item);
+      }
+      message('search-status', `${data.results.length} candidates. These are not verified; no results do not prove absence.`);
+    } catch (error) { if (viewRevision === revision) message('search-status', error.message); } finally { button.disabled = false; }
+  });
+  $('mail-form').addEventListener('submit', async event => {
+    event.preventDefault(); const viewRevision = revision; const button = event.currentTarget.querySelector('button'); button.disabled = true;
+    message('mail-result', ''); message('mail-status', 'Reviewing…');
+    try {
+      const data = await pipRequest('/api/email', { message: $('mail-text').value, ai: $('mail-ai').checked });
+      if (viewRevision !== revision) return;
+      message('mail-result', data.report + (data.ai ? `\n\nLocal AI explanation (not a verdict):\n${data.ai}` : ''));
+      message('mail-status', data.warning || 'Review finished. Indicators and AI can miss scams.');
+    } catch (error) { if (viewRevision === revision) message('mail-status', error.message); } finally { button.disabled = false; }
+  });
+  $('ask-form').addEventListener('submit', async event => {
+    event.preventDefault();
+    if ($('ask-search').checked && !lastSearch) return message('ask-status', 'Search first, or uncheck search context.');
+    if ($('ask-dashboard').checked && dashboardCounts === null) return message('ask-status', 'Load your checklist first, or uncheck dashboard context.');
+    const viewRevision = revision; const button = event.currentTarget.querySelector('button'); button.disabled = true;
+    message('ask-result', ''); message('ask-status', 'Asking Pip…');
+    let question = $('question').value;
+    if ($('ask-dashboard').checked) question += `\n\nMy checklist status counts: ${JSON.stringify(dashboardCounts)}`;
+    if (question.length > 2000) { button.disabled = false; return message('ask-status', 'Question plus context must be at most 2,000 characters.'); }
+    try {
+      const data = await pipRequest('/api/ask', { question, search: $('ask-search').checked ? lastSearch : null });
+      if (viewRevision !== revision) return;
+      message('ask-result', data.answer); message('ask-status', 'Advice only. Verify important details independently.');
+    } catch (error) { if (viewRevision === revision) message('ask-status', error.message); } finally { button.disabled = false; }
+  });
+  supabase.auth.onAuthStateChange((event, session) => {
+    if (event === 'PASSWORD_RECOVERY') recovering = true;
+    if (event === 'SIGNED_OUT') recovering = false;
+    const checkRevision = ++authRevision;
+    clearEnrollment();
+    $('mfa-challenge-code').value = '';
+    setView(null);
+    if (session?.user) {
+      $('auth').hidden = true;
+      $('recovery').hidden = true;
+      $('mfa-auth').hidden = false;
+      $('mfa-challenge-form').hidden = true;
+      message('mfa-auth-status', 'Checking account security…');
+    }
+    setTimeout(() => {
+      if (checkRevision !== authRevision) return;
+      checkMfa(session, checkRevision);
+      if (event === 'INITIAL_SESSION') {
+        const callback = new URL(location.href);
+        if (callback.searchParams.has('code')) {
+          callback.searchParams.delete('code');
+          callback.searchParams.delete('sb_flow_id');
+          history.replaceState(null, '', callback.pathname + callback.search + callback.hash);
+          const target = session?.user ? ($('account').hidden ? 'entries-status' : 'account-status') : 'auth-status';
+          message(target, 'This link could not be verified. Request a new link and open it in the same browser and device.');
+        }
+      }
+    }, 0);
+  });
+}

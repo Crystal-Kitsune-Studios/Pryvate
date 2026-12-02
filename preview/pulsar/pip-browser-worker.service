@@ -1,0 +1,22 @@
+[Unit]
+Description=Pip mock browser queue worker
+After=network-online.target pip-display.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/pip-worker
+EnvironmentFile=%h/.config/pip-worker/worker.env
+Environment=DISPLAY=:99
+Environment=PLAYWRIGHT_BROWSERS_PATH=%h/pip-worker/browsers
+ExecStart=%h/pip-worker/venv/bin/python %h/pip-worker/preview/pulsar/browser_queue_worker.py
+Restart=on-failure
+RestartSec=10
+UMask=0077
+NoNewPrivileges=true
+MemoryMax=2G
+CPUQuota=300%
+Nice=10
+
+[Install]
+WantedBy=default.target

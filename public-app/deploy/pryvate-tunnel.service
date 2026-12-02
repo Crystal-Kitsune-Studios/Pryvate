@@ -1,0 +1,16 @@
+[Unit]
+Description=Pryvate Cloudflare tunnel
+After=network-online.target pryvate-web.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+EnvironmentFile=%h/.config/pryvate/tunnel.env
+ExecStart=/usr/local/bin/cloudflared tunnel --config %h/.local/share/pryvate/public-app/deploy/cloudflared.yml --no-autoupdate --metrics 127.0.0.1:0 run --credentials-file ${TUNNEL_CRED_FILE} ${TUNNEL_ID}
+Restart=on-failure
+RestartSec=10
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=default.target

@@ -1,0 +1,201 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <title>Pryvate | Your privacy dashboard</title>
+</head>
+<body>
+  <header class="site-header">
+    <a href="https://pryvate.me" class="brand"><span class="brand-mark">✳</span> pryvate<span class="brand-dot">.</span></a>
+    <span class="header-label">YOUR PRIVACY SPACE</span>
+    <nav id="dashboard-nav" aria-label="Dashboard navigation" hidden><a href="#checklist">Checklist</a><a href="#pip-requests" id="shared-nav" hidden>Requests</a><a href="#pip-tools">Pip’s tools</a><a href="#account">Account</a></nav>
+    <button id="signout" class="signout" hidden>Sign out <span aria-hidden="true">↗</span></button>
+  </header>
+  <main>
+    <section class="intro" id="landing-intro"><p class="eyebrow">YOUR DATA IS YOURS</p><h1>A little more<br><em>Pryvate.</em></h1><p>Keep track of your privacy requests, with Pip by your side.</p></section>
+    <section id="auth" class="card">
+      <h2 id="auth-title">Welcome to Pryvate</h2><p id="auth-description">Sign in to access your privacy dashboard.</p>
+      <form id="auth-form">
+        <label>Email <input id="email" type="email" required autocomplete="email" maxlength="254"></label>
+        <label>Password <input id="password" type="password" required autocomplete="current-password" minlength="8" maxlength="128"></label>
+        <p>New passwords need at least 8 characters, including lowercase and uppercase letters, a number, and a symbol.</p>
+        <div id="auth-captcha" aria-label="Account security verification"></div>
+        <div class="actions"><button type="submit" id="auth-submit">Sign in</button><button type="button" class="secondary" id="signup">Create account</button></div>
+        <button type="button" class="link" id="reset">Forgot password?</button>
+      </form><p id="auth-status" role="status"></p>
+    </section>
+    <section id="mfa-auth" class="card" hidden>
+      <h2>Verify your sign-in</h2>
+      <p>Enter the code from your authenticator app. Resetting your password does not bypass two-factor authentication.</p>
+      <form id="mfa-challenge-form">
+        <label>Authenticator <select id="mfa-challenge-factor"></select></label>
+        <label>Verification code <input id="mfa-challenge-code" type="text" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" required></label>
+        <button type="submit">Verify</button>
+      </form>
+      <button type="button" class="secondary" id="mfa-retry" hidden>Try again</button>
+      <button type="button" class="secondary" id="mfa-signout">Sign out</button>
+      <p id="mfa-auth-status" role="status"></p>
+    </section>
+    <section id="recovery" class="card" hidden>
+      <h2>Set a new password</h2><p>Use at least 8 characters, including lowercase and uppercase letters, a number, and a symbol.</p><form id="recovery-form"><label>New password <input id="new-password" type="password" minlength="8" maxlength="128" autocomplete="new-password" required></label><button>Update password</button></form><p id="recovery-status" role="status"></p>
+    </section>
+    <section id="account" class="account-page" hidden>
+      <p class="eyebrow">YOUR SPACE, YOUR SETTINGS</p>
+      <h1>Account settings<span>.</span></h1>
+      <p>Take care of the details, on your terms.</p>
+      <div class="account-grid">
+        <div class="card">
+          <p class="eyebrow">YOUR ACCOUNT</p><h2>Signed in as</h2>
+          <p id="account-email" class="account-email"></p>
+          <details><summary>Account ID for support</summary><code id="account-id"></code></details>
+          <p>To request account deletion or ask about your data, contact <a href="mailto:privacy@pryvate.me">privacy@pryvate.me</a>.</p>
+        </div>
+        <div class="card">
+          <p class="eyebrow">KEEP IT SECURE</p><h2>Change your password</h2>
+          <p>Use at least 8 characters, including lowercase and uppercase letters, a number, and a symbol.</p>
+          <form id="account-password-form">
+            <label>New password <input id="account-password" type="password" minlength="8" maxlength="128" autocomplete="new-password" required></label>
+            <label>Confirm new password <input id="account-password-confirm" type="password" minlength="8" maxlength="128" autocomplete="new-password" required></label>
+            <button type="submit">Update password</button>
+          </form>
+          <p id="account-status" role="status"></p>
+        </div>
+        <div class="card">
+          <p class="eyebrow">AN EXTRA LAYER</p><h2>Two-factor authentication</h2>
+          <p>Use an authenticator app to protect your account. Save a secure backup of your authenticator: if you lose it, you may permanently lose access. A password reset does not bypass 2FA.</p>
+          <p id="mfa-settings-status" role="status"></p>
+          <button type="button" id="mfa-enable" hidden>Set up an authenticator</button>
+          <div id="mfa-enrollment" hidden>
+            <p>Scan this code or enter the setup key into your authenticator. Keep the key private.</p>
+            <img id="mfa-qr" alt="Authenticator setup QR code">
+            <p>Setup key: <code id="mfa-secret"></code></p>
+            <form id="mfa-enroll-form">
+              <label>Verification code <input id="mfa-enroll-code" type="text" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" required></label>
+              <button type="submit">Enable 2FA</button>
+            </form>
+            <button type="button" class="secondary" id="mfa-cancel">Cancel setup</button>
+          </div>
+          <div id="mfa-enabled" hidden>
+            <label>Authenticator <select id="mfa-settings-factor"></select></label>
+            <button type="button" class="secondary" id="mfa-disable">Remove authenticator</button>
+          </div>
+        </div>
+        <div class="card" id="connected-mail-card" hidden>
+          <p class="eyebrow">YOUR MAILBOX</p><h2>Connected email</h2>
+          <p>Connecting grants Pryvate ongoing permission to read and send mail on your behalf. You can disconnect here and revoke access with your email provider. Automatic monitoring is optional for each linked conversation when available; notifications and automatic follow-ups are not available yet.</p>
+          <label class="check"><input id="mail-connect-consent" type="checkbox"> I agree to connect my own mailbox with these permissions.</label>
+          <div class="actions"><button type="button" class="secondary" id="mail-manage">Show connections</button><button type="button" id="mail-google" hidden>Connect Gmail</button><button type="button" id="mail-microsoft" hidden>Connect Outlook</button></div>
+          <ul id="mail-connections"></ul><p id="mail-connect-status" role="status"></p>
+          <label>Checklist entry for linking <select id="mail-link-entry"><option value="">Select an entry</option></select></label>
+          <ul id="mail-recent"></ul>
+          <button type="button" class="secondary" id="mail-links-show">Show conversation links</button><ul id="mail-links"></ul>
+        </div>
+      </div>
+      <a class="account-back" href="#checklist">← Back to dashboard</a>
+    </section>
+    <section id="private" hidden>
+      <div class="dashboard-top"><div><p class="eyebrow">YOUR SPACE <span>✦</span> YOUR PACE</p><h1>Your privacy dashboard<span>.</span></h1><p>A calmer corner of the internet, just for you.</p></div><div class="privacy-pill"><span aria-hidden="true">✦</span> You’re in control</div></div>
+      <div class="welcome-banner">
+        <div class="welcome-copy"><p class="eyebrow">A LITTLE HELP FROM PIP</p><h2>Small steps.<br><em>More privacy.</em></h2><p>Keep your opt-outs organized and take the next step whenever you’re ready.</p><a class="banner-link" href="#checklist">Go to your checklist <span aria-hidden="true">↗</span></a></div>
+      </div>
+      <div class="stats" aria-label="Checklist overview">
+        <div class="stat"><span class="stat-icon lavender" aria-hidden="true">◈</span><div><span class="stat-label">ON YOUR CHECKLIST</span><strong id="stat-total">—</strong><small>Up to 200 shown</small></div></div>
+        <div class="stat"><span class="stat-icon peach" aria-hidden="true">✳</span><div><span class="stat-label">NEED ATTENTION</span><strong id="stat-attention">—</strong><small>Not started or reappeared</small></div></div>
+        <div class="stat"><span class="stat-icon blue" aria-hidden="true">↗</span><div><span class="stat-label">SUBMITTED</span><strong id="stat-submitted">—</strong><small>Waiting for your review</small></div></div>
+        <div class="stat"><span class="stat-icon mint" aria-hidden="true">✓</span><div><span class="stat-label">MARKED REMOVED</span><strong id="stat-removed">—</strong><small>Confirmed by you</small></div></div>
+      </div>
+      <section class="card progress-card" aria-labelledby="progress-title">
+        <div class="card-heading"><div><p class="eyebrow">YOUR PROGRESS</p><h2 id="progress-title">Your requests at a glance</h2></div><span class="card-symbol" aria-hidden="true">◈</span></div>
+        <p>Based on your own status updates for the most recent 200 checklist entries. “Removed” means you marked it removed, not that Pip verified it.</p>
+        <p id="progress-message" role="status">Loading your checklist…</p>
+        <div id="progress-chart" class="progress-chart" hidden>
+          <div class="progress-row"><label for="progress-not-started">Not started</label><progress id="progress-not-started" value="0" max="1"></progress><strong id="progress-count-not-started">0</strong></div>
+          <div class="progress-row"><label for="progress-submitted">Submitted</label><progress id="progress-submitted" value="0" max="1"></progress><strong id="progress-count-submitted">0</strong></div>
+          <div class="progress-row"><label for="progress-removed">Marked removed</label><progress id="progress-removed" value="0" max="1"></progress><strong id="progress-count-removed">0</strong></div>
+          <div class="progress-row"><label for="progress-reappeared">Reappeared</label><progress id="progress-reappeared" value="0" max="1"></progress><strong id="progress-count-reappeared">0</strong></div>
+        </div>
+      </section>
+      <div class="dashboard-grid">
+      <div class="card checklist-card" id="checklist"><div class="card-heading"><div><p class="eyebrow">ONE STEP AT A TIME</p><h2>Your checklist</h2></div><span class="card-symbol" aria-hidden="true">✳</span></div><p>Keep track of opt-outs you submit yourself. Verify every listing and use each broker’s official process.</p>
+        <form id="entry-form">
+          <label>Broker name <input id="broker" maxlength="100" required></label>
+          <label>Official opt-out page <input id="optout" type="url" maxlength="1500" placeholder="https://" required></label>
+          <label>Listing URL <span>(optional)</span><input id="listing" type="url" maxlength="1500" placeholder="https://"></label>
+          <label>Follow-up date <span>(optional)</span><input id="follow-up" type="date"></label>
+          <button>Add to checklist <span aria-hidden="true">↗</span></button>
+        </form>
+        <div class="checklist-filters"><label>Search brokers <input id="checklist-search" type="search" placeholder="Search your checklist"></label><label>Show status <select id="checklist-filter"><option value="all">All statuses</option><option value="not started">Not started</option><option value="submitted">Submitted</option><option value="removed">Removed</option><option value="reappeared">Reappeared</option></select></label></div>
+        <p id="entries-status" role="status"></p><ul id="entries"></ul>
+      </div>
+      <aside class="card guide-card" aria-labelledby="next-step-title"><div class="guide-icon" aria-hidden="true">✧</div><p class="eyebrow">YOUR NEXT STEP</p><h2 id="next-step-title">Getting your checklist ready</h2><p id="next-step-detail">Loading your next step…</p><a id="next-step-link" href="#checklist">View your checklist ↗</a><div class="guide-note"><span aria-hidden="true">♡</span> Based on your most recent 200 entries. Follow-up dates are reminders here, not notifications.</div></aside>
+      </div>
+      <section class="card" id="browser-jobs" aria-labelledby="browser-jobs-title" hidden>
+        <p class="eyebrow">PIP WORKER TEST</p><h2 id="browser-jobs-title">Try a local mock run</h2>
+        <p>This test uses a local demonstration page only. It does not open broker websites or use your checklist information. Pip will pause here for your review before submitting a mock request. If the test challenge needs human help, open Pulsar’s private viewer through SSH: <code>ssh -L 6080:127.0.0.1:6080 pulsar</code>, then visit <code>http://127.0.0.1:6080/vnc.html</code>.</p>
+        <div class="actions"><button type="button" id="browser-job-start">Start mock run</button><button type="button" class="secondary" id="browser-job-refresh">Refresh status</button></div>
+        <p id="browser-jobs-status" role="status"></p><ul id="browser-jobs-list"></ul>
+      </section>
+      <p id="features-status" role="status"></p>
+      <section class="card shared-card" id="profile-card" aria-labelledby="profile-title" hidden>
+        <p class="eyebrow">HELP PIP RECOGNIZE YOU</p><h2 id="profile-title">Your matching profile</h2>
+        <p>Test accounts only. Save your own names, locations and addresses encrypted on Pryvate's server. You can edit or delete them here. Pip cannot yet reliably verify listings or automatically request removal based on this profile.</p>
+        <button type="button" class="secondary" id="profile-show">Show my profile</button>
+        <form id="profile-form">
+          <label>Full names and former names <span>One per line</span><textarea id="profile-names" maxlength="1509" required></textarea></label>
+          <label>Current and former cities or states <span>One per line, optional</span><textarea id="profile-locations" maxlength="1509"></textarea></label>
+          <label>Current and former street addresses <span>One per line, optional</span><textarea id="profile-addresses" maxlength="1509"></textarea></label>
+          <label class="check"><input id="profile-consent" type="checkbox" required> This is my information, and I consent to Pryvate storing it for my matching profile.</label>
+          <div class="actions"><button type="submit" id="profile-save">Save profile</button><button type="button" class="secondary" id="profile-delete">Delete profile</button><button type="button" class="secondary" id="profile-search">Use first listed name and location for search</button></div>
+        </form>
+        <p id="profile-status" role="status"></p>
+      </section>
+      <section class="card shared-card" id="pip-requests" aria-labelledby="shared-title" hidden>
+        <p class="eyebrow">PIP'S SHARED MAILBOX</p><h2 id="shared-title">Whitepages and Spokeo requests</h2>
+        <p>Test accounts only. Pip sends your reviewed request from pip@pryvate.me, checks the inbox, and periodically checks the listing URL. If no reply needs review, she sends one follow-up after 14 days. Listing checks are hints, not proof of removal or reappearance.</p>
+        <p>Whitepages may require signed permission for an agent and identity verification. Review its <a href="https://www.whitepages.com/privacy/consumer-rights" target="_blank" rel="noopener noreferrer">consumer rights process</a>; do not submit identity documents or verification codes to Pryvate.</p>
+        <p>Spokeo's email address provides opt-out assistance; it may require you to complete its <a href="https://www.spokeo.com/optout" target="_blank" rel="noopener noreferrer">official form</a> and verification yourself. An email does not guarantee removal.</p>
+        <button type="button" class="secondary" id="shared-show">Show Pip's requests</button>
+        <form id="shared-form">
+          <label>Whitepages or Spokeo checklist entry <select id="shared-entry" required><option value="">Select an entry</option></select></label>
+          <label>Your name <input id="shared-name" maxlength="100" required></label>
+          <label>City or state (optional) <input id="shared-place" maxlength="100"></label>
+          <label class="check"><input id="shared-consent" type="checkbox" required> I verified that this listing is mine and authorize Pip to send this request, send one automatic follow-up, and periodically visit the listing URL.</label>
+          <button type="submit">Prepare request</button>
+        </form>
+        <pre id="shared-preview"></pre>
+        <button type="button" id="shared-send" hidden>Confirm and send</button>
+        <p id="shared-status" role="status"></p><ul id="shared-requests"></ul>
+      </section>
+      <div class="tools-heading" id="pip-tools"><div><p class="eyebrow">A LITTLE HELP ALONG THE WAY</p><h2>Pip’s tools <span>✦</span></h2></div><p>Up to 20 requests per account and 100 total each day, resetting at midnight UTC. Failed requests may count.</p></div>
+      <div class="tool-grid">
+      <details class="card tool-card" id="search-tool"><summary><span class="tool-icon lavender" aria-hidden="true">⌕</span><span>Find possible listings</span></summary><p>Tavily receives your name and location and may share them with search partners. Results are unverified and can belong to someone else.</p>
+        <form id="search-form"><label>Name <input id="search-name" maxlength="100" required></label><label>City or state (optional)<input id="search-place" maxlength="100"></label><label>Broker<select id="search-broker"><option value="spokeo">Spokeo</option><option value="whitepages">Whitepages</option><option value="truepeoplesearch">TruePeopleSearch</option><option value="fastpeoplesearch">FastPeopleSearch</option><option value="peoplefinders">PeopleFinders</option></select></label><label class="check"><input id="search-consent" type="checkbox" required> I am searching for myself or have permission, and consent to sending this search to Tavily.</label><button>Search with Pip</button></form>
+        <p>Try a different name variation or location if you don't find a listing. Search results may be incomplete.</p><p id="search-status" role="status"></p><ul id="search-results"></ul>
+        <details><summary>Official opt-out information</summary><p><a href="https://www.spokeo.com/optout" target="_blank" rel="noopener noreferrer">Spokeo</a> · <a href="https://www.whitepages.com/privacy/consumer-rights" target="_blank" rel="noopener noreferrer">Whitepages</a> · <a href="https://www.truepeoplesearch.com/removal" target="_blank" rel="noopener noreferrer">TruePeopleSearch</a> · <a href="https://www.fastpeoplesearch.com/optout" target="_blank" rel="noopener noreferrer">FastPeopleSearch</a> · <a href="https://www.peoplefinders.com/do-not-sell" target="_blank" rel="noopener noreferrer">PeopleFinders</a></p></details>
+      </details>
+      <details class="card tool-card"><summary><span class="tool-icon peach" aria-hidden="true">✉</span><span>Review an email</span></summary><p>Paste text only, not passwords or verification codes. Pip cannot inspect attachments and cannot guarantee a message is safe.</p>
+        <form id="mail-form"><label>Email text<textarea id="mail-text" maxlength="20000" required></textarea></label><label class="check"><input id="mail-ai" type="checkbox"> Also send this text to Pryvate’s AI service for an advisory explanation.</label><button>Review email</button></form><p id="mail-status" role="status"></p><pre id="mail-result"></pre>
+      </details>
+      <details class="card tool-card" id="ask-pip"><summary><span class="tool-icon mint" aria-hidden="true">✦</span><span>Ask Pip</span></summary><p>Your question is sent to Pryvate’s AI service. Answers are advisory and may be wrong, and can take a couple of minutes. Don’t include passwords or identity documents.</p>
+        <div id="suggested-questions" class="suggestions" aria-label="Suggested questions"><span>Not sure where to start?</span><button type="button" class="secondary suggestion" data-question="How do I start removing my information from data broker sites?">How do I get started?</button><button type="button" class="secondary suggestion" data-question="What should I do after submitting an opt-out request?">What happens after an opt-out?</button><button type="button" class="secondary suggestion" data-question="How can I check whether a data broker opt-out page is legitimate?">How do I verify a page?</button></div>
+        <form id="ask-form"><label>Your question<textarea id="question" maxlength="2000" required></textarea></label><label class="check"><input id="ask-search" type="checkbox"> Include my latest search name, location and up to ten displayed candidates.</label><label class="check"><input id="ask-dashboard" type="checkbox"> Include status counts from up to 200 checklist entries, without names or URLs.</label><button>Ask Pip</button></form><p id="ask-status" role="status"></p><pre id="ask-result"></pre>
+      </details>
+      </div>
+    </section>
+  </main>
+  <footer>
+    <details class="privacy-notice">
+      <summary>Privacy and your data</summary>
+      <p>Accounts and checklist entries are stored with Supabase. Account emails are sent through our mail provider. You can remove checklist entries in your dashboard; contact <a href="mailto:privacy@pryvate.me">privacy@pryvate.me</a> to request account deletion or ask about your data.</p>
+      <p>Searches send the name and location you enter to Tavily and its providers. Pip questions and optional AI email reviews are sent to our AI server. Do not include passwords, verification codes, or identity documents. Cloudflare handles connections to the app; our service keeps account-based usage counts to enforce limits.</p>
+      <p>For opted-in test requests, Pip stores your request encrypted on Pryvate's server, sends your name and listing to the broker from the shared mailbox, checks that mailbox for replies, and visits the listing URL periodically. Mail remains with the email provider and broker under their policies. Cancel monitoring on your dashboard; contact us to request deletion.</p>
+      <p>Test users can optionally save a matching profile encrypted on Pryvate's server. It is not currently used for automatic searches or removals. Delete it on your dashboard; backups may retain older copies.</p>
+      <p>Third-party services may retain data under their own policies. Search results and AI advice can be wrong and should be independently verified.</p>
+    </details>
+    Built for people, not data brokers. · <a href="https://pryvate.me">Pryvate</a>
+  </footer>
+  <script type="module" src="/src/main.js"></script>
+</body>
+</html>
