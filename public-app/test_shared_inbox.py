@@ -1,6 +1,6 @@
 import unittest
 
-from shared_inbox import SharedInboxError, find_responses, new_request_message_id
+from shared_inbox import SharedInboxError, find_responses, new_request_message_id, present_reply
 
 
 class FakeIMAP:
@@ -85,6 +85,70 @@ class SharedInboxTests(unittest.TestCase):
         client = FakeIMAP({'1': f'In-Reply-To: {followup}\r\nReferences: {request} {followup}\r\n\r\n'.encode()},
                           [b'1', b'', b'1', b''])
         self.assertEqual(len(find_responses('password', request, related_ids=(followup,), client_factory=client)), 1)
+
+    def test_owner_view_fetches_bounded_reply_and_strips_html_active_content(self):
+        request = new_request_message_id()
+        raw = (f'From: Whitepages Privacy <privacy@example.test>\r\n'
+               f'Subject: Re: Privacy request\r\nIn-Reply-To: {request}\r\n'
+               'Content-Type: text/html; charset=utf-8\r\n\r\n'
+               '<p>We received your request.</p><script>runThis()</script>'
+               '<a href="https://example.test/verify">Review details</a>').encode()
+        client = FakeIMAP({'1': raw}, [b'1', b''])
+        matches = find_responses('password', request, include_body=True, client_factory=client)
+        self.assertEqual(len(matches), 1)
+        self.assertIn('BODY.PEEK[]<0.65537>', client.calls[-1][1][1])
+        reply = present_reply(matches[0])
+        self.assertEqual(reply['from'], 'Whitepages Privacy <privacy@example.test>')
+        self.assertIn('We received your request.', reply['body'])
+        self.assertIn('Review details', reply['body'])
+        self.assertNotIn('runThis', reply['body'])
+        self.assertNotIn('https://example.test/verify', reply['body'])
+        self.assertFalse(reply['attachments_omitted'])
+
+    def test_owner_view_omits_attached_email_contents(self):
+        raw = (b'From: Whitepages <privacy@example.test>\r\n'
+               b'Subject: Re: Privacy request\r\n'
+               b'MIME-Version: 1.0\r\n'
+               b'Content-Type: multipart/mixed; boundary="reply-boundary"\r\n\r\n'
+               b'--reply-boundary\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n'
+               b'We received your request.\r\n'
+               b'--reply-boundary\r\nContent-Type: message/rfc822\r\n'
+               b'Content-Disposition: attachment; filename="forwarded.eml"\r\n\r\n'
+               b'From: Another person <another@example.test>\r\n'
+               b'Content-Type: text/plain; charset=utf-8\r\n\r\n'
+               b'Private forwarded content.\r\n'
+               b'--reply-boundary--\r\n')
+        reply = present_reply(raw)
+        self.assertEqual(reply['body'], 'We received your request.')
+        self.assertTrue(reply['attachments_omitted'])
+
+    def test_owner_view_redacts_plain_text_urls(self):
+        raw = (b'From: Spokeo <support@example.test>\r\n'
+               b'Subject: Re: Privacy request\r\n'
+               b'Content-Type: text/plain; charset=utf-8\r\n\r\n'
+               b'Use this link: https://help.example.test/ticket?auth_token=secret to continue.')
+
+        reply = present_reply(raw)
+
+        self.assertIn('Use this link: [link omitted] to continue.', reply['body'])
+        self.assertNotIn('auth_token', reply['body'])
+        self.assertNotIn('secret', reply['body'])
+
+    def test_malformed_multipart_reply_shows_headers_but_omits_body(self):
+        request = new_request_message_id()
+        raw = (f'From: Whitepages <privacy@example.test>\r\n'
+               f'Subject: Re: Privacy request\r\nIn-Reply-To: {request}\r\n'
+               'Content-Type: multipart/mixed; boundary="expected-boundary"\r\n\r\n'
+               'This malformed body may contain attachments and must not be shown.').encode()
+        client = FakeIMAP({'1': raw}, [b'1', b''])
+
+        matches = find_responses('password', request, include_body=True, client_factory=client)
+        self.assertEqual(len(matches), 1)
+        reply = present_reply(matches[0])
+        self.assertEqual(reply['from'], 'Whitepages <privacy@example.test>')
+        self.assertEqual(reply['body'], 'The reply body could not be displayed safely. Attachments are not shown.')
+        self.assertTrue(reply['attachments_omitted'])
+        self.assertNotIn('malformed body', reply['body'])
 
 
 if __name__ == '__main__':

@@ -2,11 +2,13 @@
 
 import uuid
 
+from shared_inbox import MAX_REPLY_MESSAGES, SharedInboxError, present_reply
 from shared_requests import RECIPIENTS, SharedRequestError
 
 
 class SharedService:
-    def __init__(self, requests, allowed_users, guard, build_draft, send, *, account_guard=None):
+    def __init__(self, requests, allowed_users, guard, build_draft, send, *,
+                 account_guard=None, fetch_replies=None):
         users = frozenset(allowed_users)
         try:
             if not users or any(str(uuid.UUID(user)) != user for user in users):
@@ -15,9 +17,12 @@ class SharedService:
             raise ValueError('Canonical test account IDs are required.') from None
         if not all(callable(fn) for fn in (guard, build_draft, send)):
             raise ValueError('Shared mailbox safeguards are required.')
+        if fetch_replies is not None and not callable(fetch_replies):
+            raise ValueError('Shared reply retrieval must be callable.')
         self.requests, self.allowed_users, self.guard = requests, users, guard
         self.build_draft, self.send = build_draft, send
         self.account_guard = account_guard
+        self.fetch_replies = fetch_replies
 
     def save_profile(self, user, profile, consent):
         if consent is not True:
@@ -52,3 +57,28 @@ class SharedService:
         if confirmed is not True:
             raise ValueError('Review and confirm the request before sending.')
         self.requests.send_initial(user, request_id, guard=self.guard, send=self.send, now=now)
+
+    def replies(self, user, request_id):
+        if not callable(self.fetch_replies):
+            raise SharedRequestError('Reply viewing is unavailable.')
+        context = self.requests.reply_context(user, request_id)
+        if not context:
+            raise SharedRequestError('No reply is awaiting review.')
+        with self.guard(user, context['checklist_id']) as owned:
+            if owned is not True:
+                raise SharedRequestError('Account or checklist ownership is unavailable.')
+            try:
+                raw_replies = self.fetch_replies(
+                    context['message_id'],
+                    related_ids=(context['followup_message_id'],) if context['followup_message_id'] else (),
+                )
+            except SharedInboxError:
+                raise SharedRequestError('The reply is temporarily unavailable. Try again later.') from None
+        if not isinstance(raw_replies, list) or not raw_replies:
+            raise SharedRequestError('No matching reply is currently available.')
+        if len(raw_replies) > MAX_REPLY_MESSAGES:
+            raise SharedRequestError('Too many replies are available to display safely.')
+        try:
+            return [present_reply(reply) for reply in raw_replies]
+        except SharedInboxError:
+            raise SharedRequestError('The reply could not be displayed safely.') from None

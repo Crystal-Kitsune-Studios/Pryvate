@@ -9,3 +9,12 @@ export function safeUrl(value) {
     return null;
   }
 }
+
+export function spokeoListingUrl(value) {
+  const cleaned = safeUrl(value);
+  if (!cleaned) return null;
+  const url = new URL(cleaned);
+  if (!['spokeo.com', 'www.spokeo.com'].includes(url.hostname)
+      || !/^\/[^/]+\/[^/]+\/[^/]+\/p?[0-9]+\/?$/.test(url.pathname)) return null;
+  return cleaned;
+}

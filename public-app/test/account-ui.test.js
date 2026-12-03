@@ -5,6 +5,7 @@ import vm from 'node:vm';
 import { filterEntries, nextStep } from '../src/checklist-view.js';
 import { countStatuses, checklistStats } from '../src/checklist-stats.js';
 import { rejectImplicitCallback } from '../src/auth-callback.js';
+import { spokeoListingUrl } from '../src/urls.js';
 
 function setup(search = '', initialEntries = [], options = {}) {
   const elements = new Map();
@@ -100,7 +101,7 @@ function setup(search = '', initialEntries = [], options = {}) {
       return (options.fetch || (() => { throw new Error('Unexpected request'); }))(path, request);
     },
     env: { VITE_SUPABASE_URL: 'https://example.test', VITE_SUPABASE_PUBLISHABLE_KEY: 'public' },
-    createClient: (_url, _key, options) => { clientOptions = options; return supabase; }, safeUrl: value => value,
+    createClient: (_url, _key, options) => { clientOptions = options; return supabase; }, safeUrl: value => value, spokeoListingUrl,
     countStatuses, checklistStats, filterEntries, nextStep, rejectImplicitCallback, confirm: () => true,
   });
   const get = id => document.getElementById(id);
@@ -261,16 +262,23 @@ test('shared mailbox requests require review and confirmation before sending', a
   assert.match(html, /nothing is sent until you select Confirm and send/);
   const calls = [];
   let state = null;
+  let ui;
   const draft = { from: 'pip@pryvate.me', to: 'privacyrequest@whitepages.com', subject: 'Privacy request', body: 'Private request' };
   const fetch = async (path, request) => {
     calls.push([path, JSON.parse(request.body)]);
     let data;
     if (path === '/api/shared/list') data = { requests: state ? [{ id: 'request', broker: 'whitepages', checklist_id: 'entry', state, due_at: '2026-01-15', ...(state === 'waiting' ? { listing_hint: 'not_found', listing_checked_at: '2026-01-04' } : {}) }] : [], monitor_available: true, listing_monitor_available: true };
     if (path === '/api/shared/prepare') { state = 'prepared'; data = { id: 'request', draft }; }
-    if (path === '/api/shared/send') { state = 'waiting'; data = { message: 'Mailcow accepted the request.' }; }
+    if (path === '/api/shared/send') {
+      state = 'waiting';
+      ui.rows[0].status = 'submitted';
+      data = { message: 'Mailcow accepted the request.', checklist_updated: true };
+    }
+    if (path === '/api/shared/reply') data = { replies: [{ from: 'Whitepages', subject: 'Reply', date: 'Mon, 01 Jan 2026 00:00:00 +0000',
+      body: '<script>not executable</script>Reply text', truncated: false, attachments_omitted: true }] };
     return { ok: true, headers: { get: () => 'application/json' }, async json() { return data; } };
   };
-  const ui = setup('', [{ id: 'entry', broker: 'Whitepages', listing_url: 'https://whitepages.com/name/Example/Place', status: 'not started', optout_url: 'https://whitepages.com/' }], { fetch });
+  ui = setup('', [{ id: 'entry', broker: 'Whitepages', listing_url: 'https://whitepages.com/name/Example/Place', status: 'not started', optout_url: 'https://whitepages.com/' }], { fetch });
   await ui.authChange('SIGNED_IN', { user: { id: 'alice', email: 'person@example.test' } });
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(ui.get('private').hidden, false);
@@ -292,10 +300,58 @@ test('shared mailbox requests require review and confirmation before sending', a
   assert.deepEqual(calls.find(([path]) => path === '/api/shared/send')[1], { id: 'request', confirm: true });
   assert.match(ui.get('shared-status').textContent, /accepted/);
   assert.match(ui.get('shared-requests').children[0].children[0].textContent, /removal is not verified/);
+  const controls = ui.get('entries').children[0].children.find(child => child.className === 'entry-controls');
+  assert.equal(controls.children[0].value, 'submitted');
   assert.equal(ui.get('shared-send').hidden, true);
+  state = 'review';
+  await ui.get('shared-show').handlers.click();
+  const request = ui.get('shared-requests').children[0];
+  const viewReply = request.children.find(child => child.textContent === 'View reply');
+  assert.ok(viewReply);
+  await viewReply.handlers.click();
+  const replyPanel = request.children.find(child => child.id === 'div');
+  assert.ok(replyPanel);
+  assert.match(replyPanel.children.find(child => child.id === 'pre').textContent, /<script>not executable<\/script>/);
+  assert.equal(replyPanel.children.some(child => /Attachments were omitted/.test(child.textContent)), true);
+  await viewReply.handlers.click();
+  assert.equal(replyPanel.hidden, true);
   ui.authChange('SIGNED_OUT', null);
   assert.equal(ui.get('shared-preview').textContent, '');
   assert.equal(ui.get('shared-requests').children.length, 0);
+});
+
+test('Spokeo handoff requires review and leaves submission and verification to the user', async () => {
+  const ui = setup('', [
+    { id: 'entry', broker: 'Spokeo', listing_url: 'https://www.spokeo.com/Jane-Example/Chicago/IL/p12345678?tracking=1',
+      status: 'not started', optout_url: 'https://www.spokeo.com/optout' },
+    { id: 'invalid', broker: 'Spokeo', listing_url: 'https://spokeo.com.evil.example/a/b/c/p123',
+      status: 'not started', optout_url: 'https://www.spokeo.com/optout' },
+  ]);
+  await ui.authChange('SIGNED_IN', { user: { id: 'alice' } });
+  const entries = ui.get('entries').children;
+  const review = entries[0].children.find(child => child.className === 'spokeo-review');
+  assert.ok(review);
+  const listing = review.children.find(child => child.textContent === 'Review listing on Spokeo');
+  assert.equal(listing.href, 'https://www.spokeo.com/Jane-Example/Chicago/IL/p12345678');
+  assert.equal(listing.rel, 'noopener noreferrer');
+  assert.match(review.children.find(child => child.textContent.startsWith('After opening')).textContent, /CAPTCHA.*confirmation email/);
+  const label = review.children.find(child => child.className === 'check');
+  const consent = label.children[0];
+  const formLink = review.children.find(child => child.textContent === 'Continue to Spokeo’s official form');
+  assert.equal(formLink.hidden, true);
+  assert.equal(formLink.href, 'https://www.spokeo.com/optout');
+  assert.equal(formLink.rel, 'noopener noreferrer');
+  consent.checked = true;
+  consent.handlers.change();
+  assert.equal(formLink.hidden, false);
+  consent.checked = false;
+  consent.handlers.change();
+  assert.equal(formLink.hidden, true);
+  assert.equal(ui.rows[0].status, 'not started');
+  assert.equal(entries[1].children.some(child => child.className === 'spokeo-review'), false);
+  assert.match(entries[1].children.at(-1).textContent, /valid Spokeo profile URL/);
+  await ui.authChange('SIGNED_OUT', null);
+  assert.equal(ui.get('entries').children.length, 0);
 });
 
 test('shared mailbox offers supported entries with listings only', async () => {
@@ -374,6 +430,39 @@ test('mock browser queue is capability-gated and submits an owner review decisio
   await approve.handlers.click({ currentTarget: approve });
   const decision = requests.find(([path]) => path === '/api/browser-jobs/review');
   assert.equal(decision[1].body, JSON.stringify({ id: 'a'.repeat(32), approve: true }));
+});
+
+test('terminal mock runs can be dismissed but active runs cannot', async () => {
+  const requests = [];
+  let jobs = [
+    { id: 'a'.repeat(32), state: 'completed', outcome: 'mock_request_received', created_at: 1 },
+    { id: 'b'.repeat(32), state: 'running', outcome: null, created_at: 2 },
+  ];
+  const ui = setup('', [], {
+    featureFetch: true,
+    setTimeout: (fn, delay) => delay ? 1 : fn(),
+    fetch: async (path, request) => {
+      requests.push([path, request]);
+      const body = JSON.parse(request.body);
+      const result = path === '/api/features' ? { browser_queue: true }
+        : path === '/api/browser-jobs/list' ? { jobs }
+          : path === '/api/browser-jobs/dismiss'
+            ? (jobs = jobs.filter(job => job.id !== body.id), { dismissed: true })
+            : { error: 'Unexpected request' };
+      return { ok: true, headers: { get: () => 'application/json' }, async json() { return result; } };
+    }
+  });
+  await ui.authChange('SIGNED_IN', { user: { id: 'user-id', email: 'person@example.test' } });
+  await new Promise(resolve => setTimeout(resolve, 10));
+  const rows = ui.get('browser-jobs-list').children;
+  assert.match(rows[0].textContent, /Mock request received/);
+  assert.equal(rows[0].children[0].textContent, 'Dismiss');
+  assert.match(rows[1].textContent, /Pip is running/);
+  assert.equal(rows[1].children.length, 0);
+  await rows[0].children[0].handlers.click();
+  assert.deepEqual(JSON.parse(requests.find(([path]) => path === '/api/browser-jobs/dismiss')[1].body), { id: 'a'.repeat(32) });
+  assert.equal(ui.get('browser-jobs-list').children.length, 1);
+  assert.match(ui.get('browser-jobs-list').children[0].textContent, /Pip is running/);
 });
 
 test('matching profile can be saved, used for a consented search, and deleted', async () => {

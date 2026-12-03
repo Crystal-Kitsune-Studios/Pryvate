@@ -74,6 +74,14 @@ class BrowserJobs:
             db.commit()
         return changed == 1
 
+    def dismiss(self, owner, job_id):
+        with closing(self.connect()) as db:
+            db.execute('BEGIN IMMEDIATE')
+            changed = db.execute("DELETE FROM browser_jobs WHERE id = ? AND owner = ? "
+                                 "AND state IN ('rejected', 'completed', 'failed')", (job_id, owner)).rowcount
+            db.commit()
+        return changed == 1
+
     def claim(self):
         with closing(self.connect()) as db:
             db.execute('BEGIN IMMEDIATE')

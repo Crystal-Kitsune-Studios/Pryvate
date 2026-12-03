@@ -104,6 +104,9 @@ pre { white-space: pre-wrap; overflow-wrap: anywhere; color: #e3dae5; font: inhe
 .entry-controls label { flex: 1 1 150px; max-width: 220px; }
 .entry-controls label span { font-size: .75rem; }
 .entry-controls button { padding: .8rem 1rem; }
+.spokeo-review { margin-top: .8rem; }
+.spokeo-review p { margin: .6rem 0; }
+.spokeo-review .check { margin: .6rem 0; }
 ul { padding: 0; list-style: none; }
 li { border-top: 1px solid #ffffff18; padding: 1rem 0; overflow-wrap: anywhere; font-size: .85rem; }
 li .actions { margin-top: .7rem; }

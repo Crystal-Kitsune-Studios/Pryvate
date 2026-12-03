@@ -234,6 +234,43 @@ def shared_checklist_entry(project, key, token, checklist_id, opener=None):
     return row
 
 
+def mark_checklist_submitted(project, key, token, checklist_id, opener=None):
+    try:
+        if str(uuid.UUID(checklist_id)) != checklist_id:
+            raise ValueError()
+    except (ValueError, TypeError, AttributeError):
+        raise ValueError('Invalid checklist entry.') from None
+    query = urlencode({'id': 'eq.' + checklist_id, 'select': 'id'})
+    request = Request(project + '/rest/v1/pryvate_checklist?' + query,
+                      data=json.dumps({
+                          'status': 'submitted',
+                          'updated_at': datetime.now(timezone.utc).isoformat(),
+                      }).encode(),
+                      headers={
+                          'apikey': key, 'Authorization': 'Bearer ' + token, 'Accept': 'application/json',
+                          'Content-Type': 'application/json', 'Prefer': 'return=representation',
+                      }, method='PATCH')
+    opener = opener or build_opener(pipbot.NoRedirect())
+    try:
+        with opener.open(request, timeout=8) as response:
+            raw = response.read(MAX_AUTH_RESPONSE + 1)
+            if len(raw) > MAX_AUTH_RESPONSE:
+                raise AuthUnavailable('Checklist service returned an oversized response.')
+            data = json.loads(raw)
+    except HTTPError as exc:
+        exc.close()
+        raise AuthUnavailable('Checklist service is unavailable.') from None
+    except (URLError, OSError, TimeoutError, ValueError):
+        raise AuthUnavailable('Checklist service is unavailable.') from None
+    if not isinstance(data, list) or len(data) > 1:
+        raise AuthUnavailable('Checklist service returned an invalid response.')
+    if not data:
+        return False
+    if not isinstance(data[0], dict) or data[0].get('id') != checklist_id:
+        raise AuthUnavailable('Checklist service returned an invalid response.')
+    return True
+
+
 class PublicServer(ThreadingHTTPServer):
     daemon_threads = True
 
@@ -443,10 +480,11 @@ class Handler(preview.Handler):
         mail_paths = ('/api/mail/list', '/api/mail/start', '/api/mail/finish', '/api/mail/disconnect',
                       '/api/mail/recent', '/api/mail/link', '/api/mail/linked', '/api/mail/unlink',
                       '/api/mail/check', '/api/mail/monitor')
-        shared_paths = ('/api/shared/list', '/api/shared/prepare', '/api/shared/preview',
+        shared_paths = ('/api/shared/list', '/api/shared/prepare', '/api/shared/preview', '/api/shared/reply',
                         '/api/shared/send', '/api/shared/cancel', '/api/shared/profile/get',
                         '/api/shared/profile/save', '/api/shared/profile/delete')
-        browser_paths = ('/api/browser-jobs/create', '/api/browser-jobs/list', '/api/browser-jobs/review')
+        browser_paths = ('/api/browser-jobs/create', '/api/browser-jobs/list', '/api/browser-jobs/review',
+                         '/api/browser-jobs/dismiss')
         if self.path not in ('/api/search', '/api/email', '/api/ask', '/api/job', '/api/features') + mail_paths + shared_paths + browser_paths:
             return self.send_json(404, {'error': 'Not found.'})
         if self.headers.get('Origin') != self.server.origin:
@@ -509,6 +547,13 @@ class Handler(preview.Handler):
                         if data:
                             return self.send_json(400, {'error': 'Invalid input.'})
                         return self.send_json(200, {'jobs': self.server.browser_jobs.list_for_user(user)})
+                    if self.path == '/api/browser-jobs/dismiss':
+                        job_id = data.get('id')
+                        if set(data) != {'id'} or not isinstance(job_id, str) or not re.fullmatch(r'[0-9a-f]{32}', job_id):
+                            return self.send_json(400, {'error': 'Invalid mock job.'})
+                        if not self.server.browser_jobs.dismiss(user, job_id):
+                            return self.send_json(409, {'error': 'Only your finished mock runs can be dismissed.'})
+                        return self.send_json(200, {'dismissed': True})
                     job_id, approve = data.get('id'), data.get('approve')
                     if (set(data) != {'id', 'approve'} or not isinstance(job_id, str)
                             or not re.fullmatch(r'[0-9a-f]{32}', job_id) or not isinstance(approve, bool)):
@@ -568,6 +613,10 @@ class Handler(preview.Handler):
                             raise ValueError()
                     except (ValueError, TypeError, AttributeError):
                         raise ValueError('Invalid request ID.') from None
+                    if self.path == '/api/shared/reply':
+                        if set(data) != {'id'}:
+                            return self.send_json(400, {'error': 'Invalid reply request.'})
+                        return self.send_json(200, {'replies': shared.replies(user, request_id)})
                     if self.path == '/api/shared/preview':
                         return self.send_json(200, {'draft': shared.requests.preview(user, request_id)})
                     if self.path == '/api/shared/cancel':
@@ -575,7 +624,25 @@ class Handler(preview.Handler):
                             return self.send_json(409, {'error': 'Request cannot be cancelled.'})
                         return self.send_json(200, {'message': 'Request cancelled.'})
                     shared.send_initial(user, request_id, data.get('confirm'), datetime.now(timezone.utc))
-                    return self.send_json(200, {'message': 'Mailcow accepted the request. Delivery and removal are not confirmed.'})
+                    checklist_updated = False
+                    try:
+                        sent_request = shared.requests.get(user, request_id)
+                        if sent_request and sent_request['state'] == 'waiting':
+                            checklist_updated = mark_checklist_submitted(
+                                self.server.project, self.server.key, authorization[7:], sent_request['checklist_id'])
+                    except (AuthUnavailable, sqlite3.Error, ValueError):
+                        pass
+                    if checklist_updated:
+                        return self.send_json(200, {
+                            'message': 'Mailcow accepted the request. Delivery and removal are not confirmed.',
+                            'checklist_updated': True,
+                        })
+                    print('Pip accepted a request but could not update its checklist status.', file=sys.stderr)
+                    return self.send_json(200, {
+                        'message': 'Mailcow accepted the request. Delivery and removal are not confirmed. '
+                                   'The checklist was not updated; set its status to Submitted manually.',
+                        'checklist_updated': False,
+                    })
                 except (ValueError, pipbot.PipError) as exc:
                     return self.send_json(400, {'error': str(exc)})
                 except sqlite3.IntegrityError:
@@ -859,8 +926,13 @@ def main():
         users = [value.strip() for value in os.environ.get('PRYVATE_SHARED_TEST_USERS', '').split(',') if value.strip()]
         requests = SharedRequests(shared_path, shared_key)
         send = lambda draft, message_id, reply_to: send_message(password, draft, message_id, reply_to)
-        app.shared = SharedService(requests, users, ownership.guard, optout._build, send,
-                                   account_guard=ownership.account)
+        app.shared = SharedService(
+            requests, users, ownership.guard, optout._build, send,
+            account_guard=ownership.account,
+            fetch_replies=lambda message_id, related_ids=(): find_responses(
+                password, message_id, related_ids=related_ids, include_body=True,
+            ),
+        )
         check = lambda broker, message_id, followup_id: check_conversation(
             lambda identifier: find_responses(password, identifier, related_ids=(followup_id,) if followup_id else ()),
             None, broker, message_id)

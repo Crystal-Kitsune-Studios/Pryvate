@@ -48,6 +48,32 @@ class BrowserJobTests(unittest.TestCase):
         self.assertIsNone(self.jobs.create(USER))
         self.assertIsNotNone(self.jobs.create(OTHER_USER))
 
+    def test_only_owner_can_dismiss_terminal_jobs(self):
+        job_id = self.jobs.create(USER)['id']
+        self.assertFalse(self.jobs.dismiss(USER, job_id))
+        self.jobs.claim()
+        self.jobs.await_review(job_id)
+        self.assertFalse(self.jobs.dismiss(USER, job_id))
+        self.assertTrue(self.jobs.review(USER, job_id, False))
+        self.assertTrue(self.jobs.finish(job_id, True))
+        self.assertFalse(self.jobs.dismiss(OTHER_USER, job_id))
+        self.assertTrue(self.jobs.dismiss(USER, job_id))
+        self.assertEqual(self.jobs.list_for_user(USER), [])
+
+        completed_id = self.jobs.create(USER)['id']
+        self.jobs.claim()
+        self.jobs.await_review(completed_id)
+        self.jobs.review(USER, completed_id, True)
+        self.jobs.finish(completed_id, True)
+        self.assertTrue(self.jobs.dismiss(USER, completed_id))
+
+        failed_id = self.jobs.create(USER)['id']
+        self.jobs.claim()
+        self.jobs.await_review(failed_id)
+        self.jobs.review(USER, failed_id, True)
+        self.jobs.finish(failed_id, False)
+        self.assertTrue(self.jobs.dismiss(USER, failed_id))
+
     def test_stale_running_job_fails_instead_of_being_replayed(self):
         job_id = self.jobs.create(USER)['id']
         self.jobs.claim()

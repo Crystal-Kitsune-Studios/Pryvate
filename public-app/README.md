@@ -11,10 +11,22 @@ requests send the supplied text to the configured Ollama instance. Users must ex
 Search supports Spokeo, Whitepages, TruePeopleSearch, FastPeopleSearch and PeopleFinders, one broker
 at a time. Results are unverified and may be incomplete; users can try different name and location
 variations and follow each broker's official opt-out process themselves.
+For a checklist entry named Spokeo with a supported HTTPS profile URL, the dashboard provides a
+review and manual handoff: the user checks the listing and confirms authorization before opening
+Spokeo's official form. The user enters the displayed profile URL and an accessible email address,
+completes any CAPTCHA, submits the form, and follows Spokeo's confirmation email. The dashboard does
+not submit the form, handle verification emails or update the checklist for this handoff. Its shared
+inbox view omits links, so it cannot complete email confirmation. The user updates checklist status
+manually; neither form submission nor a status change verifies removal.
 The local test-only shared-mailbox flow can also request Spokeo opt-out assistance by email; Spokeo may
 require its official form and verification. This is not a confirmed removal or a validated broker
 integration. TruePeopleSearch, FastPeopleSearch and PeopleFinders still require their own processes;
 their forms and CAPTCHA or verification are not bypassed.
+When a shared-mailbox reply needs review, the owning test account can fetch a bounded text-only view
+from the shared inbox on demand. HTML is rendered as inert text, URL literals and attachments are
+omitted, links are not opened, and replies are not copied into the encrypted request database. If
+malformed MIME prevents safe body parsing, the dashboard shows reply headers and omits the body and
+attachments.
 Experimental mailbox and matching-profile controls are hidden until an authenticated capability check
 confirms the account is allowlisted. The API independently enforces the allowlists; hiding controls
 is not an authorization boundary. A failed capability check hides the controls.
@@ -98,6 +110,10 @@ stops future work but does not erase sent mail or the stored request. Account cl
 records only after a database-confirmed account deletion; backups and broker mail are not erased.
 An exclusive filesystem lock prevents two processes from owning the outbox at once. The existing
 PostgreSQL connection-loss limitation applies during both mailbox checks and sends.
+After Mailcow accepts a Pip request, the linked checklist entry is marked Submitted using the
+authenticated user's Supabase session. If that update fails, the dashboard reports the partial
+success and asks the user to update the checklist manually; email delivery and removal remain
+unconfirmed.
 
 Allowlisted test users may optionally save their own names, locations, and addresses in an encrypted
 matching profile and delete it from the dashboard. Account-confirmed cleanup also removes profiles.
@@ -204,7 +220,8 @@ and `PIP_WORKER_TOKEN` set to a random secret of at least 32 characters, and `PI
 to a comma-separated allowlist of confirmed test account UUIDs. Keep the token out of Git, the
 dashboard, URLs, and logs. The API stores only job owner, ID, state, timestamps, and a fixed outcome
 code; jobs expire from the database after seven days once finished. Queue creation also consumes the
-existing daily Pip quota. The queue is disabled unless storage, token, and allowlist are configured.
+existing daily Pip quota. Owners can dismiss only their own finished results. The queue is disabled
+unless storage, token, and allowlist are configured.
 
 On Pulsar, copy `preview/pulsar/browser_queue_worker.py` to
 `~/pip-worker/preview/pulsar/` and `preview/pulsar/pip-browser-worker.service` to

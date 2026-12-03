@@ -121,6 +121,15 @@ class SharedRequests:
                              'WHERE user_id = ? AND id = ?', (user_id, request_id)).fetchone()
             return dict(row) if row else None
 
+    def reply_context(self, user_id, request_id):
+        _uuid(user_id)
+        _uuid(request_id)
+        with closing(sqlite3.connect(self.path)) as db:
+            db.row_factory = sqlite3.Row
+            row = db.execute('SELECT checklist_id, message_id, followup_message_id, state FROM shared_requests '
+                             'WHERE user_id = ? AND id = ?', (user_id, request_id)).fetchone()
+            return dict(row) if row and row['state'] == 'review' else None
+
     def list_for_user(self, user_id):
         _uuid(user_id)
         with closing(sqlite3.connect(self.path)) as db:

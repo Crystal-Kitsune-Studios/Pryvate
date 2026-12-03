@@ -1,5 +1,5 @@
 import { createClient } from '@supabase/supabase-js';
-import { safeUrl } from './urls.js';
+import { safeUrl, spokeoListingUrl } from './urls.js';
 import { countStatuses, checklistStats } from './checklist-stats.js';
 import { filterEntries, nextStep } from './checklist-view.js';
 import { rejectImplicitCallback } from './auth-callback.js';
@@ -464,7 +464,32 @@ if (!url || !key) {
           if (viewRevision === revision) { pendingEntries.delete(entry.id); renderEntries(); }
         }
       });
-      controls.append(select, dateLabel, save, remove); item.append(controls); list.append(item);
+      controls.append(select, dateLabel, save, remove); item.append(controls);
+      if (entry.broker.trim().toLowerCase() === 'spokeo') {
+        const listingUrl = spokeoListingUrl(entry.listing_url);
+        if (listingUrl) {
+          const review = document.createElement('details');
+          review.className = 'spokeo-review';
+          review.append(text('summary', 'Review Spokeo opt-out'));
+          review.append(text('p', 'Open the listing and confirm it is yours. Spokeo requires this profile URL and an email address you can access.'));
+          review.append(link('Review listing on Spokeo', listingUrl));
+          review.append(text('p', `Profile URL to enter on the form: ${listingUrl}`));
+          review.append(text('p', 'After opening the official form, enter this URL and your email. Complete any CAPTCHA, submit the form yourself, and open Spokeo’s confirmation email. Pryvate cannot open confirmation links from its shared inbox.'));
+          const consentLabel = document.createElement('label');
+          consentLabel.className = 'check';
+          const consent = document.createElement('input'); consent.type = 'checkbox';
+          consentLabel.append(consent, document.createTextNode(' I reviewed this listing and am authorized to request its removal.'));
+          const formLink = link('Continue to Spokeo’s official form', 'https://www.spokeo.com/optout');
+          formLink.hidden = true;
+          consent.addEventListener('change', () => { formLink.hidden = !consent.checked; });
+          review.append(consentLabel, formLink);
+          review.append(text('p', 'Opening the form does not submit a request or update your checklist. After completing Spokeo’s steps, update the status yourself; removal is not confirmed.'));
+          item.append(review);
+        } else {
+          item.append(text('p', 'Add a valid Spokeo profile URL to your checklist to review its opt-out.'));
+        }
+      }
+      list.append(item);
     }
   }
   for (const id of ['checklist-search', 'checklist-filter']) $(id).addEventListener(id === 'checklist-search' ? 'input' : 'change', renderEntries);
@@ -635,6 +660,19 @@ if (!url || !key) {
           }
           item.append(actions);
         }
+        if (['rejected', 'completed', 'failed'].includes(job.state)) {
+          const dismiss = text('button', 'Dismiss'); dismiss.type = 'button'; dismiss.className = 'secondary';
+          dismiss.addEventListener('click', async () => {
+            dismiss.disabled = true;
+            try {
+              await pipRequest('/api/browser-jobs/dismiss', { id: job.id });
+              if (viewRevision === revision) await loadBrowserJobs(viewRevision);
+            } catch (error) {
+              if (viewRevision === revision) message('browser-jobs-status', error.message);
+            } finally { dismiss.disabled = false; }
+          });
+          item.append(dismiss);
+        }
         list.append(item);
       }
       if (!jobs.length) list.append(text('li', 'No mock runs yet.'));
@@ -776,6 +814,42 @@ if (!url || !key) {
         });
         item.append(preview);
       }
+      if (request.state === 'review') {
+        const viewReply = text('button', 'View reply'); viewReply.type = 'button'; viewReply.className = 'secondary';
+        let replyPanel = null;
+        viewReply.addEventListener('click', async () => {
+          if (replyPanel) {
+            replyPanel.hidden = !replyPanel.hidden;
+            viewReply.textContent = replyPanel.hidden ? 'View reply' : 'Hide reply';
+            return;
+          }
+          viewReply.disabled = true;
+          try {
+            const data = await pipRequest('/api/shared/reply', { id: request.id });
+            if (viewRevision !== revision || sequence !== sharedReadSequence) return;
+            if (!Array.isArray(data.replies) || !data.replies.length
+                || data.replies.some(reply => !reply || typeof reply.from !== 'string'
+                  || typeof reply.subject !== 'string' || typeof reply.body !== 'string')) {
+              throw new Error('Reply view returned an invalid response.');
+            }
+            replyPanel = document.createElement('div');
+            replyPanel.className = 'shared-replies';
+            replyPanel.append(text('p', 'Unverified email content. Links are not clickable and attachments are not opened.'));
+            for (const reply of data.replies) {
+              const details = text('p', `From: ${reply.from}\nSubject: ${reply.subject}${reply.date ? `\nDate: ${reply.date}` : ''}`);
+              const body = text('pre', reply.body);
+              replyPanel.append(details, body);
+              if (reply.truncated) replyPanel.append(text('p', 'Reply text was shortened for display.'));
+              if (reply.attachments_omitted) replyPanel.append(text('p', 'Attachments were omitted.'));
+            }
+            item.append(replyPanel);
+            viewReply.textContent = 'Hide reply';
+          } catch (error) {
+            if (viewRevision === revision) message('shared-status', error.message);
+          } finally { viewReply.disabled = false; }
+        });
+        item.append(viewReply);
+      }
       if (['prepared', 'waiting', 'followup_sent', 'review'].includes(request.state)) {
         const cancel = text('button', 'Cancel'); cancel.type = 'button'; cancel.className = 'secondary';
         cancel.addEventListener('click', async () => {
@@ -827,8 +901,14 @@ if (!url || !key) {
     try {
       const data = await pipRequest('/api/shared/send', { id, confirm: true });
       if (viewRevision !== revision) return;
-      await loadShared(viewRevision);
-      if (viewRevision === revision) message('shared-status', data.message);
+      if (data.checklist_updated === true) await loadEntries(viewRevision);
+      let refreshFailed = false;
+      try { await loadShared(viewRevision); }
+      catch { refreshFailed = true; }
+      if (viewRevision === revision) {
+        message('shared-status', refreshFailed
+          ? `${data.message} Pip’s request status could not be refreshed.` : data.message);
+      }
     } catch {
       if (viewRevision === revision) message('shared-status', 'Sending may have failed or completed. Show Pip’s requests and check the status before trying again.');
     }

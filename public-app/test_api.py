@@ -92,6 +92,19 @@ class AuthTests(unittest.TestCase):
         with self.assertRaises(api.AuthUnavailable):
             api.shared_checklist_entry('https://example.supabase.co', 'key', 'user-token', entry, Opener([row | {'id': USER}]))
 
+    def test_mark_checklist_submitted_uses_owner_token_and_only_updates_status(self):
+        entry = '21713c8a-4840-4ee9-8c12-54829b9c9ad0'
+        opener = Opener([{'id': entry}])
+        self.assertTrue(api.mark_checklist_submitted('https://example.supabase.co', 'key', 'user-token', entry, opener))
+        self.assertEqual(opener.request.get_method(), 'PATCH')
+        self.assertEqual(opener.request.get_header('Authorization'), 'Bearer user-token')
+        payload = json.loads(opener.request.data)
+        self.assertEqual(payload['status'], 'submitted')
+        self.assertEqual(datetime.fromisoformat(payload['updated_at']).utcoffset().total_seconds(), 0)
+        self.assertEqual(parse_qs(urlsplit(opener.request.full_url).query)['id'], ['eq.' + entry])
+        self.assertFalse(api.mark_checklist_submitted(
+            'https://example.supabase.co', 'key', 'user-token', entry, Opener([])))
+
     def test_rejects_bad_configuration(self):
         settings = {'project': 'https://example.supabase.co', 'key': 'sb_publishable_test',
                     'origin': 'https://app.example.test', 'tavily_key': 'test', 'quota': None}
@@ -170,7 +183,12 @@ class EndpointTests(unittest.TestCase):
         self.assertEqual(self.post('/api/shared/list', {}, token='other')[1]['requests'], [])
         self.assertEqual(self.post('/api/shared/send', {'id': request_id})[0], 400)
         self.assertEqual(sent, [])
-        self.assertEqual(self.post('/api/shared/send', {'id': request_id, 'confirm': True})[0], 200)
+        with patch.object(api, 'mark_checklist_submitted', return_value=True) as update_checklist:
+            status, result = self.post('/api/shared/send', {'id': request_id, 'confirm': True})
+        self.assertEqual(status, 200)
+        self.assertTrue(result['checklist_updated'])
+        update_checklist.assert_called_once_with('https://example.supabase.co', 'sb_publishable_test',
+                                                 'valid', entry_id)
         self.assertEqual(len(sent), 1)
         self.assertEqual(self.post('/api/shared/send', {'id': request_id, 'confirm': True})[0], 409)
         self.assertEqual(len(sent), 1)
@@ -205,8 +223,50 @@ class EndpointTests(unittest.TestCase):
         self.assertEqual(result['draft']['to'], 'privacy@spokeo.com')
         self.assertEqual(self.post('/api/shared/send', {'id': result['id']})[0], 400)
         self.assertEqual(sent, [])
-        self.assertEqual(self.post('/api/shared/send', {'id': result['id'], 'confirm': True})[0], 200)
+        with patch.object(api, 'mark_checklist_submitted', side_effect=api.AuthUnavailable('offline')):
+            status, sent_result = self.post('/api/shared/send', {'id': result['id'], 'confirm': True})
+        self.assertEqual(status, 200)
+        self.assertFalse(sent_result['checklist_updated'])
+        self.assertIn('set its status to Submitted manually', sent_result['message'])
         self.assertEqual(len(sent), 1)
+
+    def test_shared_reply_view_is_review_state_and_owner_scoped(self):
+        import optout
+        from shared_requests import SharedRequests
+        from shared_service import SharedService
+        entry_id = '21713c8a-4840-4ee9-8c12-54829b9c9ad0'
+        entry = {'id': entry_id, 'broker': 'Whitepages',
+                 'listing_url': 'https://www.whitepages.com/name/Jane-Example/Somewhere'}
+        @contextmanager
+        def guard(user, checklist):
+            yield user == USER and checklist == entry_id
+        def fetch_replies(message_id, *, related_ids=()):
+            self.assertEqual(related_ids, ())
+            raw = (f'From: Whitepages <privacy@example.test>\r\n'
+                   f'Subject: Re: Request\r\nIn-Reply-To: {message_id}\r\n'
+                   'Content-Type: text/plain; charset=utf-8\r\n\r\n'
+                   'Please review this response.\r\n')
+            return [raw.encode()]
+        requests = SharedRequests(os.path.join(self.tempdir.name, f'shared-reply-{time.time_ns()}.sqlite'),
+                                  os.urandom(32))
+        self.addCleanup(requests.close)
+        self.server.shared = SharedService(requests, [USER, OTHER_USER], guard, optout._build,
+                                           lambda *_: None, fetch_replies=fetch_replies)
+        self.server.get_shared_entry = lambda _p, _k, _token, _id: entry
+        self.server.shared_monitor = SimpleNamespace(thread=SimpleNamespace(is_alive=lambda: True), healthy=True)
+        self.server.shared_listing_monitor = SimpleNamespace(thread=SimpleNamespace(is_alive=lambda: True), healthy=True)
+        status, result = self.post('/api/shared/prepare', {
+            'checklist_id': entry_id, 'name': 'Jane Example', 'verified': True, 'consent': True,
+        })
+        self.assertEqual(status, 200)
+        request_id = result['id']
+        self.assertEqual(self.post('/api/shared/reply', {'id': request_id})[0], 409)
+        self.assertEqual(self.post('/api/shared/reply', {'id': request_id}, token='other')[0], 409)
+        self.assertTrue(requests._transition(request_id, 'prepared', 'review'))
+        status, result = self.post('/api/shared/reply', {'id': request_id})
+        self.assertEqual(status, 200)
+        self.assertEqual(result['replies'][0]['body'], 'Please review this response.')
+        self.assertEqual(self.post('/api/shared/reply', {'id': request_id, 'other': True})[0], 400)
 
     def test_features_are_authenticated_and_scoped_to_each_allowlist(self):
         self.server.shared = SimpleNamespace(allowed_users={USER})
@@ -268,6 +328,7 @@ class EndpointTests(unittest.TestCase):
                                     extra_headers={'Authorization': 'Bearer ' + self.server.worker_token})
         self.assertEqual(status, 200)
         self.assertEqual(claimed['job'], {'id': job_id})
+        self.assertEqual(self.post('/api/browser-jobs/dismiss', {'id': job_id})[0], 409)
         self.assertEqual(self.post('/api/worker/await-review', {'id': job_id},
                                    extra_headers={'Authorization': 'Bearer ' + self.server.worker_token})[0], 200)
         self.assertEqual(self.post('/api/browser-jobs/review', {'id': job_id, 'approve': True}, token='other')[0], 403)
@@ -283,6 +344,9 @@ class EndpointTests(unittest.TestCase):
         job = self.post('/api/browser-jobs/list', {})[1]['jobs'][0]
         self.assertEqual((job['state'], job['outcome']), ('completed', 'mock_request_received'))
         self.assertNotIn('listing_url', job)
+        self.assertEqual(self.post('/api/browser-jobs/dismiss', {'id': job_id}, token='other')[0], 403)
+        self.assertEqual(self.post('/api/browser-jobs/dismiss', {'id': job_id})[0], 200)
+        self.assertEqual(self.post('/api/browser-jobs/list', {})[1]['jobs'], [])
 
     def test_authenticated_ai_and_tavily_consent(self):
         with patch.object(api.preview.local_ai, 'ask', return_value='Advice'):
