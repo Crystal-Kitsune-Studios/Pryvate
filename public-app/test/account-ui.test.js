@@ -257,6 +257,8 @@ test('shared mailbox requests require review and confirmation before sending', a
   assert.ok(html.indexOf('id="private"') < html.indexOf('id="shared-form"'));
   assert.ok(html.indexOf('id="shared-form"') < html.indexOf('id="pip-tools"'));
   assert.match(html, /href="#pip-requests"[^>]*>Requests<\/a>/);
+  assert.match(html, /To request Spokeo assistance by email/);
+  assert.match(html, /nothing is sent until you select Confirm and send/);
   const calls = [];
   let state = null;
   const draft = { from: 'pip@pryvate.me', to: 'privacyrequest@whitepages.com', subject: 'Privacy request', body: 'Private request' };
