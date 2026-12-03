@@ -44,14 +44,25 @@ def api_post(origin, token, path, data, timeout=15):
 def run_job(origin, token, job_id, model, ollama_port, vision_timeout):
     from playwright.sync_api import sync_playwright
 
+    phase = 'starting local mock'
+
+    def answer_challenge(image):
+        nonlocal phase
+        phase = 'reading local mock challenge'
+        return prototype.vision_answer(image, model, ollama_port, vision_timeout)
+
     def wait_for_approval(listing):
+        nonlocal phase
         del listing
+        phase = 'requesting owner review'
         api_post(origin, token, '/api/worker/await-review', {'id': job_id})
         print(f'Mock job {job_id} is awaiting review in Pryvate. noVNC is available on Pulsar.', flush=True)
+        phase = 'waiting for owner review'
         deadline = time.monotonic() + 20 * 60
         while time.monotonic() < deadline:
             decision = api_post(origin, token, '/api/worker/decision', {'id': job_id})['decision']
             if decision == 'approved':
+                phase = 'performing approved local mock submission'
                 return True
             if decision == 'rejected':
                 return False
@@ -59,6 +70,8 @@ def run_job(origin, token, job_id, model, ollama_port, vision_timeout):
         return False
 
     def human_takeover(page):
+        nonlocal phase
+        phase = 'waiting for local challenge verification'
         print('Mock challenge needs human input in the noVNC browser on Pulsar.', flush=True)
         deadline = time.monotonic() + 5 * 60
         while time.monotonic() < deadline:
@@ -68,23 +81,27 @@ def run_job(origin, token, job_id, model, ollama_port, vision_timeout):
 
     result = 'mock run failed'
     try:
+        phase = 'starting local mock server and browser'
         with prototype.MockServer() as mock, sync_playwright() as playwright:
+            phase = 'launching isolated Chromium'
             browser = playwright.chromium.launch(headless=False)
             try:
                 context = browser.new_context()
                 try:
                     page = context.new_page()
+                    phase = 'running local mock browser flow'
                     result = prototype.run(
                         page, mock,
-                        lambda image: prototype.vision_answer(image, model, ollama_port, vision_timeout),
+                        answer_challenge,
                         human_takeover, wait_for_approval,
                     )
                 finally:
                     context.close()
             finally:
                 browser.close()
-    except Exception:
-        print('Pip mock browser job failed; details omitted.', file=sys.stderr, flush=True)
+    except Exception as exc:
+        print(f'Pip mock browser job failed during {phase} ({type(exc).__name__}); details omitted.',
+              file=sys.stderr, flush=True)
     finally:
         api_post(origin, token, '/api/worker/finish', {
             'id': job_id, 'success': result == 'mock request received; removal not confirmed',
