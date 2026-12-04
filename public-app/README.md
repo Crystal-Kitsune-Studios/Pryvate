@@ -208,6 +208,66 @@ AI requests use short authenticated polling requests, avoiding the Cloudflare pr
 their results are held in memory, scoped to the requesting user and expire five minutes after completion.
 A service restart loses outstanding jobs; the client reports an error. Only one AI job runs at a time.
 
+## Experimental private Spokeo requests
+
+The separate private-browser queue connects the test-account dashboard to an encrypted staging store
+and a worker that starts one disposable container per approved request. The owner must verify the
+listing and review the exact URL and email before approval. The browser attempts the reCAPTCHA
+checkbox and can make up to two image-grid attempts using an explicitly configured local vision model.
+Grid solving is experimental, has only been checked against synthetic challenges, and may not work
+with real or changing reCAPTCHA challenges. It does not provide a live takeover. A reported email receipt
+does not mean removal: the user must open Spokeo's confirmation link in their own accessible inbox.
+Pip's shared mailbox does not currently expose that link.
+
+This integration is **not ready for deployment or real personal data**. The image has not been
+validated on Pulsar, which does not currently have Podman installed, and a disposable container
+alone is not a sufficient multiuser security boundary. A read-only live form check through the
+isolated browser returned HTTP 403; the real form and submission flow remain unverified. Do not
+attempt to bypass access blocks. The worker derives a seccomp profile from the
+operator-provided runtime baseline, allowing `chroot` so Chromium's user-namespace sandbox can run
+while dropping all container capabilities. This worked in a local rootless Podman offline test, but
+the modified policy and target host must be independently reviewed. Do not disable Chromium's sandbox
+or relax container privileges.
+
+The worker requires rootless Podman, starts each browser with `--network=none`, and passes it one
+private inherited socket to a host-side HTTPS CONNECT proxy. The proxy permits only the listed
+Spokeo, Google reCAPTCHA and related hosts on port 443, resolves each connection on the host and
+rejects non-global and multicast IP addresses. Direct container traffic and access to host metadata
+addresses are blocked in local synthetic tests. The proxy cannot inspect encrypted traffic, so its
+destination check is not a complete domain-level isolation boundary (for example, shared IPs can
+serve multiple sites); the host and deployment still need independent security review. No host
+filesystem is mounted into the browser.
+
+Running jobs interrupted or left stale become uncertain and are never automatically retried; forced
+host termination can leave containers behind and requires operator cleanup. No confirmation-email
+processing or challenge resume is implemented.
+
+The feature is off by default. Its experimental API requires all of `PIP_PRIVATE_BROWSER_DB`
+(an existing private SQLite file), `PIP_PRIVATE_BROWSER_KEY_FILE` (a private file containing a
+32-byte AES key), `PIP_PRIVATE_BROWSER_WORKER_TOKEN_FILE` (a private file containing a distinct
+random token of at least 32 characters), and `PIP_PRIVATE_BROWSER_TEST_USERS` (comma-separated
+account UUIDs). The worker additionally requires `PIP_API_ORIGIN`, the same token file,
+`PIP_PRIVATE_BROWSER_IMAGE_ID` as an immutable `sha256:` image ID, and
+`PIP_PRIVATE_BROWSER_SECCOMP_BASELINE` as the absolute path to the runtime's deny-by-default seccomp
+JSON profile (for example, `/usr/share/containers/seccomp.json` for the tested Podman installation).
+Its runtime defaults to Podman and can be selected with `PIP_PRIVATE_BROWSER_RUNTIME`; the worker
+refuses non-rootless runtimes or disabled seccomp. Keep keys, tokens and request data out of source
+control and logs.
+
+Set `PIP_PRIVATE_BROWSER_VISION_MODEL` to an installed vision-capable Ollama model to enable the
+optional image-grid attempt; `PIP_PRIVATE_BROWSER_VISION_PORT` defaults to 11434 and
+`PIP_PRIVATE_BROWSER_VISION_TIMEOUT` defaults to 240 seconds (range 10–240). A run with two image
+attempts can therefore take several minutes. Only the challenge
+widget screenshot is sent to the Ollama service on the worker host's loopback interface; it must
+be a trusted local service and must not forward those images to a third party. Invalid answers,
+unavailable models, unsupported challenges and unsuccessful verification stop the request without
+claiming success. This remains disabled when no model is configured.
+
+Unapproved or waiting requests expire after an hour; stale running requests become uncertain after
+15 minutes when the queue is accessed. Payloads are deleted from the active database at termination,
+but operators must separately control backups and SQLite file retention. An incompatible earlier
+experimental database schema is rejected at startup; it is not automatically migrated.
+
 ## Private mock browser queue
 
 The optional dashboard queue is an isolated test harness: jobs contain no checklist data, names, or

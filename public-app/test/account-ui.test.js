@@ -405,6 +405,43 @@ test('unavailable capability checks leave experimental controls hidden', async (
   assert.match(ui.get('features-status').textContent, /temporarily unavailable/);
 });
 
+test('private Spokeo requests require review and clear private details on sign-out', async () => {
+  const requests = [];
+  const id = 'a'.repeat(32), rev = 'b'.repeat(32);
+  const listing = 'https://www.spokeo.com/Example/City/CA/p12345678';
+  let state = null;
+  const ui = setup('', [], {
+    featureFetch: true,
+    setTimeout: (fn, delay) => delay ? 1 : fn(),
+    fetch: async (path, request) => {
+      const body = JSON.parse(request.body);
+      requests.push([path, body]);
+      const result = path === '/api/features' ? { private_browser: true }
+        : path === '/api/private-browser/list' ? { jobs: state ? [{ id, state }] : [] }
+          : path === '/api/private-browser/create' ? (state = 'review', { id, revision: rev })
+            : path === '/api/private-browser/preview' ? { id, revision: rev, listing, email: 'person@example.test' }
+              : path === '/api/private-browser/review' ? (state = 'ready', { state }) : {};
+      return { ok: true, headers: { get: () => 'application/json' }, async json() { return result; } };
+    },
+  });
+  await ui.authChange('SIGNED_IN', { user: { id: 'alice' } });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(ui.get('private-browser').hidden, false);
+  ui.get('private-browser-listing').value = listing;
+  ui.get('private-browser-email').value = 'person@example.test';
+  ui.get('private-browser-verified').checked = true;
+  ui.get('private-browser-authorized').checked = true;
+  await ui.submit('private-browser-form');
+  assert.match(ui.get('private-browser-preview').textContent, /person@example.test/);
+  assert.equal(requests.filter(([path]) => path === '/api/private-browser/review').length, 0);
+  await ui.get('private-browser-approve').handlers.click();
+  assert.deepEqual(requests.find(([path]) => path === '/api/private-browser/review')[1],
+    { id, revision: rev, approve: true });
+  await ui.authChange('SIGNED_OUT', null);
+  assert.equal(ui.get('private-browser').hidden, true);
+  assert.equal(ui.get('private-browser-preview').textContent, '');
+});
+
 test('mock browser queue is capability-gated and submits an owner review decision', async () => {
   const requests = [];
   let jobs = [{ id: 'a'.repeat(32), state: 'awaiting_review', outcome: null, created_at: 1 }];

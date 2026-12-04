@@ -151,6 +151,9 @@ class EndpointTests(unittest.TestCase):
         self.server.browser_jobs = None
         self.server.worker_token = None
         self.server.browser_users = frozenset()
+        self.server.private_browser_jobs = None
+        self.server.private_worker_token = None
+        self.server.private_browser_users = frozenset()
         self.server.shared_monitor = None
         self.server.shared_listing_monitor = None
         self.server.get_shared_entry = api.shared_checklist_entry
@@ -273,13 +276,61 @@ class EndpointTests(unittest.TestCase):
         self.server.mail = SimpleNamespace(allowed_users={OTHER_USER})
         self.assertEqual(self.post('/api/features', {}, token=None)[0], 401)
         self.assertEqual(self.post('/api/features', {})[1],
-                         {'shared_mailbox': True, 'connected_mail': False, 'browser_queue': False})
+                         {'shared_mailbox': True, 'connected_mail': False, 'browser_queue': False, 'private_browser': False})
         self.assertEqual(self.post('/api/features', {}, token='other')[1],
-                         {'shared_mailbox': False, 'connected_mail': True, 'browser_queue': False})
+                         {'shared_mailbox': False, 'connected_mail': True, 'browser_queue': False, 'private_browser': False})
         self.server.shared = None
         self.server.mail = None
         self.assertEqual(self.post('/api/features', {})[1],
-                         {'shared_mailbox': False, 'connected_mail': False, 'browser_queue': False})
+                         {'shared_mailbox': False, 'connected_mail': False, 'browser_queue': False, 'private_browser': False})
+
+    def test_private_browser_review_and_worker_are_scoped(self):
+        from private_browser_jobs import PrivateBrowserJobs
+        self.server.private_browser_jobs = PrivateBrowserJobs(
+            os.path.join(self.tempdir.name, f'private-browser-{time.time_ns()}.sqlite'), b'k' * 32)
+        self.server.private_worker_token = 'p' * 48
+        self.server.private_browser_users = frozenset({USER, OTHER_USER})
+        worker = {'Authorization': 'Bearer ' + self.server.private_worker_token}
+        details = {'listing': 'https://www.spokeo.com/Example/City/CA/p12345678',
+                   'email': 'person@example.test', 'verified': True, 'authorized': True}
+        self.assertEqual(self.post('/api/private-browser/create', details | {'authorized': False})[0], 400)
+        status, created = self.post('/api/private-browser/create', details)
+        self.assertEqual(status, 201)
+        self.assertEqual(self.post('/api/private-browser/list', {}, token='other')[1]['jobs'], [])
+        listed = self.post('/api/private-browser/list', {})[1]['jobs']
+        self.assertEqual([job['id'] for job in listed], [created['id']])
+        self.assertNotIn('email', listed[0])
+        self.assertEqual(self.post('/api/private-worker/claim', {}, extra_headers=worker)[1]['job'], None)
+        self.assertEqual(self.post('/api/private-browser/preview', {'id': created['id']}, token='other')[0], 404)
+        self.assertEqual(self.post('/api/private-browser/preview', {'id': created['id']})[1]['email'],
+                         details['email'])
+        review = {'id': created['id'], 'revision': created['revision'], 'approve': True}
+        self.assertEqual(self.post('/api/private-browser/review', review, token='other')[0], 409)
+        self.assertEqual(self.post('/api/private-browser/review', review)[0], 200)
+        self.assertEqual(self.post('/api/private-worker/claim', {}, extra_headers={'Authorization': 'Bearer wrong'})[0], 401)
+        claimed = self.post('/api/private-worker/claim', {}, extra_headers=worker)[1]['job']
+        self.assertEqual(claimed['listing'], details['listing'])
+        self.assertEqual(self.post('/api/private-worker/finish',
+                                   {'id': claimed['id'], 'lease': '0' * 64, 'outcome': 'awaiting_email'},
+                                   extra_headers=worker)[0], 409)
+        self.assertEqual(self.post('/api/private-worker/finish',
+                                   {'id': claimed['id'], 'lease': claimed['lease'], 'outcome': 'awaiting_email'},
+                                   extra_headers=worker)[0], 200)
+        self.assertEqual(self.post('/api/private-browser/status', {'id': created['id']})[1]['state'],
+                         'awaiting_email')
+
+    def test_private_browser_tampering_returns_storage_error(self):
+        from private_browser_jobs import PrivateBrowserJobs
+        path = os.path.join(self.tempdir.name, f'tampered-{time.time_ns()}.sqlite')
+        self.server.private_browser_jobs = PrivateBrowserJobs(path, b'k' * 32)
+        self.server.private_worker_token = 'p' * 48
+        self.server.private_browser_users = frozenset({USER})
+        details = {'listing': 'https://www.spokeo.com/Example/City/CA/p12345678',
+                   'email': 'person@example.test', 'verified': True, 'authorized': True}
+        created = self.post('/api/private-browser/create', details)[1]
+        with sqlite3.connect(path) as db:
+            db.execute("UPDATE private_browser_jobs SET revision = 'tampered'")
+        self.assertEqual(self.post('/api/private-browser/preview', {'id': created['id']})[0], 503)
 
     def test_matching_profile_is_private_and_requires_consent_and_account_guard(self):
         from shared_requests import SharedRequests

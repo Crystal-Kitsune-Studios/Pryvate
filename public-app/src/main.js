@@ -18,6 +18,8 @@ let loadEntries = () => {};
 let loadFeatures = () => {};
 let loadBrowserJobs = () => {};
 let browserJobTimer = null;
+let privateJobTimer = null;
+let privateBrowserDraft = null;
 let lastSearch = null;
 let dashboardCounts = null;
 let checklistEntries = null;
@@ -99,6 +101,15 @@ function setView(user) {
     featureSequence++;
     if (browserJobTimer) clearTimeout(browserJobTimer);
     browserJobTimer = null;
+    if (privateJobTimer) clearTimeout(privateJobTimer);
+    privateJobTimer = null;
+    privateBrowserDraft = null;
+    $('private-browser').hidden = true;
+    $('private-browser-form').reset();
+    $('private-browser-list').replaceChildren();
+    $('private-browser-review').hidden = true;
+    message('private-browser-preview', '');
+    message('private-browser-status', '');
     $('browser-jobs').hidden = true;
     $('browser-jobs-list').replaceChildren();
     message('browser-jobs-status', '');
@@ -697,6 +708,101 @@ if (!url || !key) {
     finally { button.disabled = false; }
   });
   $('browser-job-refresh').addEventListener('click', () => loadBrowserJobs(revision));
+  const privateJobLabels = {
+    review: 'Waiting for your review',
+    ready: 'Approved; waiting for the worker',
+    running: 'Pip is attempting the Spokeo form',
+    rejected: 'Rejected; nothing submitted',
+    awaiting_email: 'Spokeo reported a confirmation email was sent; open it to continue',
+    challenge_required: 'An additional CAPTCHA challenge needs your attention; no request was submitted',
+    uncertain: 'Submission status is uncertain. Check your email and Spokeo before trying again',
+    failed: 'The request did not complete. Spokeo may have blocked access; removal is not confirmed',
+  };
+  async function loadPrivateBrowserJobs(viewRevision) {
+    try {
+      const { jobs } = await pipRequest('/api/private-browser/list', {});
+      if (viewRevision !== revision || !Array.isArray(jobs)) return;
+      const list = $('private-browser-list');
+      list.replaceChildren();
+      for (const job of jobs) {
+        const row = text('li', `${privateJobLabels[job.state] || 'Status unavailable'} · ${job.id}`);
+        if (job.state === 'review') {
+          const button = text('button', 'Review request'); button.type = 'button';
+          button.addEventListener('click', async () => {
+            button.disabled = true;
+            try {
+              const draft = await pipRequest('/api/private-browser/preview', { id: job.id });
+              if (viewRevision !== revision) return;
+              privateBrowserDraft = { id: draft.id, revision: draft.revision };
+              message('private-browser-preview', `Spokeo listing: ${draft.listing}\nConfirmation email: ${draft.email}`);
+              $('private-browser-review').hidden = false;
+            } catch (error) {
+              if (viewRevision === revision) message('private-browser-status', error.message);
+            } finally { button.disabled = false; }
+          });
+          row.append(button);
+        }
+        list.append(row);
+      }
+      if (!jobs.length) list.append(text('li', 'No private browser requests yet.'));
+      if (privateJobTimer) clearTimeout(privateJobTimer);
+      privateJobTimer = jobs.some(job => ['ready', 'running'].includes(job.state))
+        ? setTimeout(() => loadPrivateBrowserJobs(revision), 20000) : null;
+    } catch (error) {
+      if (viewRevision === revision) message('private-browser-status', error.message);
+      if (privateJobTimer) clearTimeout(privateJobTimer);
+      privateJobTimer = null;
+    }
+  }
+  $('private-browser-form').addEventListener('submit', async event => {
+    event.preventDefault();
+    const listing = spokeoListingUrl($('private-browser-listing').value.trim());
+    const email = $('private-browser-email').value.trim();
+    if (!listing || !email || !$('private-browser-verified').checked || !$('private-browser-authorized').checked) {
+      return message('private-browser-status', 'Enter a valid listing and email, and confirm both statements.');
+    }
+    const viewRevision = revision, button = event.currentTarget.querySelector('button');
+    button.disabled = true;
+    try {
+      const job = await pipRequest('/api/private-browser/create',
+        { listing, email, verified: true, authorized: true });
+      if (viewRevision !== revision) return;
+      const draft = await pipRequest('/api/private-browser/preview', { id: job.id });
+      if (viewRevision !== revision) return;
+      privateBrowserDraft = { id: draft.id, revision: draft.revision };
+      message('private-browser-preview', `Spokeo listing: ${draft.listing}\nConfirmation email: ${draft.email}`);
+      $('private-browser-review').hidden = false;
+      $('private-browser-form').reset();
+      message('private-browser-status', 'Review the exact request before approving.');
+      await loadPrivateBrowserJobs(viewRevision);
+    } catch (error) {
+      if (viewRevision === revision) message('private-browser-status', error.message);
+    } finally { button.disabled = false; }
+  });
+  for (const [id, approve] of [['private-browser-approve', true], ['private-browser-reject', false]]) {
+    $(id).addEventListener('click', async () => {
+      if (!privateBrowserDraft) return;
+      if (approve && !confirm('Submit this reviewed listing and email to Spokeo?')) return;
+      const viewRevision = revision, draft = privateBrowserDraft;
+      $('private-browser-approve').disabled = true;
+      $('private-browser-reject').disabled = true;
+      try {
+        await pipRequest('/api/private-browser/review', { ...draft, approve });
+        if (viewRevision !== revision) return;
+        privateBrowserDraft = null;
+        $('private-browser-review').hidden = true;
+        message('private-browser-preview', '');
+        message('private-browser-status', approve ? 'Approved. Pip will attempt the request.' : 'Rejected; nothing submitted.');
+        await loadPrivateBrowserJobs(viewRevision);
+      } catch (error) {
+        if (viewRevision === revision) message('private-browser-status', error.message);
+      } finally {
+        $('private-browser-approve').disabled = false;
+        $('private-browser-reject').disabled = false;
+      }
+    });
+  }
+  $('private-browser-refresh').addEventListener('click', () => loadPrivateBrowserJobs(revision));
   loadFeatures = async function (viewRevision) {
     const sequence = ++featureSequence;
     try {
@@ -705,12 +811,15 @@ if (!url || !key) {
       for (const id of ['shared-nav', 'profile-card', 'pip-requests']) $(id).hidden = features.shared_mailbox !== true;
       $('connected-mail-card').hidden = features.connected_mail !== true;
       $('browser-jobs').hidden = features.browser_queue !== true;
+      $('private-browser').hidden = features.private_browser !== true;
       message('features-status', '');
       if (features.browser_queue === true) loadBrowserJobs(viewRevision);
+      if (features.private_browser === true) loadPrivateBrowserJobs(viewRevision);
     } catch {
       if (viewRevision === revision && sequence === featureSequence) {
         for (const id of ['shared-nav', 'profile-card', 'pip-requests', 'connected-mail-card']) $(id).hidden = true;
         $('browser-jobs').hidden = true;
+        $('private-browser').hidden = true;
         message('features-status', 'Optional features are temporarily unavailable. Refresh to try again.');
       }
     }

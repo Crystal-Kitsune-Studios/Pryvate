@@ -16,6 +16,7 @@ from pathlib import Path
 from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qs, urlencode, urlsplit
 from urllib.request import Request, build_opener
+from cryptography.exceptions import InvalidTag
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'preview'))
 import pipbot
@@ -277,7 +278,7 @@ class PublicServer(ThreadingHTTPServer):
     def __init__(self, address, handler, *, project, key, origin, tavily_key, quota, verify=verify_user,
                  mail=None, admin=None, followups=None, verify_checklist=owns_checklist,
                  shared=None, get_shared_entry=shared_checklist_entry, browser_jobs=None, worker_token=None,
-                 browser_users=()):
+                 browser_users=(), private_browser_jobs=None, private_worker_token=None, private_browser_users=()):
         parsed = urlsplit(project)
         if (parsed.scheme != 'https' or not parsed.hostname or not parsed.hostname.endswith('.supabase.co')
                 or parsed.username or parsed.password or parsed.port or parsed.path not in ('', '/')
@@ -319,6 +320,18 @@ class PublicServer(ThreadingHTTPServer):
         for user_id in self.browser_users:
             if not isinstance(user_id, str) or str(uuid.UUID(user_id)) != user_id:
                 raise ValueError('PIP_BROWSER_TEST_USERS contains an invalid account ID.')
+        self.private_browser_jobs = private_browser_jobs
+        self.private_worker_token = private_worker_token
+        self.private_browser_users = frozenset(private_browser_users)
+        if (private_browser_jobs is None) != (private_worker_token is None):
+            raise ValueError('Private browser storage and worker token must be configured together.')
+        if private_worker_token is not None and len(private_worker_token) < 32:
+            raise ValueError('Private browser worker token must contain at least 32 characters.')
+        if private_browser_jobs and not self.private_browser_users:
+            raise ValueError('Private browser requests require a test account allowlist.')
+        for user_id in self.private_browser_users:
+            if not isinstance(user_id, str) or str(uuid.UUID(user_id)) != user_id:
+                raise ValueError('Private browser allowlist contains an invalid account ID.')
         self.rate_lock = threading.Lock()
         self.rate = {}
 
@@ -334,6 +347,37 @@ class PublicServer(ThreadingHTTPServer):
 
 
 class Handler(preview.Handler):
+    def private_worker_post(self):
+        if not self.server.private_browser_jobs or not self.server.private_worker_token:
+            return self.send_json(404, {'error': 'Not found.'})
+        if not hmac.compare_digest(self.headers.get('Authorization', ''),
+                                   'Bearer ' + self.server.private_worker_token):
+            return self.send_json(401, {'error': 'Worker authentication failed.'})
+        if self.headers.get('Content-Type', '').split(';')[0].strip().lower() != 'application/json':
+            return self.send_json(415, {'error': 'JSON required.'})
+        try:
+            length = int(self.headers.get('Content-Length', '-1'))
+            if length < 0 or length > 1024:
+                return self.send_json(413, {'error': 'Input is too large.'})
+            data = json.loads(self.rfile.read(length).decode('utf-8'))
+            if not isinstance(data, dict):
+                raise ValueError()
+            if self.path == '/api/private-worker/claim':
+                if data:
+                    raise ValueError()
+                return self.send_json(200, {'job': self.server.private_browser_jobs.claim()})
+            if (set(data) != {'id', 'lease', 'outcome'}
+                    or not isinstance(data['id'], str) or not re.fullmatch(r'[0-9a-f]{32}', data['id'])):
+                raise ValueError()
+            if not self.server.private_browser_jobs.finish(data['id'], data['lease'], data['outcome']):
+                return self.send_json(409, {'error': 'Job is no longer running.'})
+            return self.send_json(200, {'ok': True})
+        except (ValueError, UnicodeError, OSError):
+            return self.send_json(400, {'error': 'Invalid input.'})
+        except (sqlite3.Error, InvalidTag):
+            print('Private browser storage is unavailable.', file=sys.stderr)
+            return self.send_json(503, {'error': 'Private browser storage is unavailable.'})
+
     def worker_post(self):
         if not self.server.browser_jobs or not self.server.worker_token:
             return self.send_json(404, {'error': 'Not found.'})
@@ -444,6 +488,8 @@ class Handler(preview.Handler):
 
     def do_POST(self):
         self.connection.settimeout(10)
+        if self.path in ('/api/private-worker/claim', '/api/private-worker/finish'):
+            return self.private_worker_post()
         worker_paths = ('/api/worker/claim', '/api/worker/await-review',
                         '/api/worker/decision', '/api/worker/finish')
         if self.path in worker_paths:
@@ -485,7 +531,9 @@ class Handler(preview.Handler):
                         '/api/shared/profile/save', '/api/shared/profile/delete')
         browser_paths = ('/api/browser-jobs/create', '/api/browser-jobs/list', '/api/browser-jobs/review',
                          '/api/browser-jobs/dismiss')
-        if self.path not in ('/api/search', '/api/email', '/api/ask', '/api/job', '/api/features') + mail_paths + shared_paths + browser_paths:
+        private_browser_paths = ('/api/private-browser/create', '/api/private-browser/list', '/api/private-browser/preview',
+                                 '/api/private-browser/review', '/api/private-browser/status')
+        if self.path not in ('/api/search', '/api/email', '/api/ask', '/api/job', '/api/features') + mail_paths + shared_paths + browser_paths + private_browser_paths:
             return self.send_json(404, {'error': 'Not found.'})
         if self.headers.get('Origin') != self.server.origin:
             return self.send_json(403, {'error': 'Invalid origin.'})
@@ -524,6 +572,49 @@ class Handler(preview.Handler):
                 return self.send_json(*job['result'])
             if not self.server.allow(user):
                 return self.send_json(429, {'error': 'Too many requests; please wait a minute.'})
+            if self.path in private_browser_paths:
+                jobs = self.server.private_browser_jobs
+                if not jobs:
+                    return self.send_json(503, {'error': 'Private browser requests are not configured.'})
+                if user not in self.server.private_browser_users:
+                    return self.send_json(403, {'error': 'Private browser requests are available to test accounts only.'})
+                try:
+                    if self.path == '/api/private-browser/create':
+                        if (set(data) != {'listing', 'email', 'verified', 'authorized'}
+                                or data['verified'] is not True or data['authorized'] is not True):
+                            raise ValueError()
+                        if not self.server.quota.allow(user):
+                            return self.send_json(429, {'error': 'Daily Pip limit reached.'})
+                        job = jobs.create(user, data['listing'], data['email'])
+                        if not job:
+                            return self.send_json(409, {'error': 'A request is already active or the queue is full.'})
+                        return self.send_json(201, job)
+                    if self.path == '/api/private-browser/list':
+                        if data:
+                            raise ValueError()
+                        return self.send_json(200, {'jobs': jobs.list_for_user(user)})
+                    job_id = data.get('id')
+                    if not isinstance(job_id, str) or not re.fullmatch(r'[0-9a-f]{32}', job_id):
+                        raise ValueError()
+                    if self.path == '/api/private-browser/review':
+                        if set(data) != {'id', 'revision', 'approve'}:
+                            raise ValueError()
+                        if not jobs.review(user, job_id, data['revision'], data['approve']):
+                            return self.send_json(409, {'error': 'Review expired or is unavailable.'})
+                        return self.send_json(200, {'state': 'ready' if data['approve'] else 'rejected'})
+                    if set(data) != {'id'}:
+                        raise ValueError()
+                    result = jobs.preview(user, job_id) if self.path.endswith('/preview') else jobs.status(user, job_id)
+                    if not result:
+                        return self.send_json(404, {'error': 'Request not found.'})
+                    return self.send_json(200, result)
+                except ValueError:
+                    return self.send_json(400, {'error': 'Invalid request details.'})
+                except QuotaUnavailable:
+                    return self.send_json(503, {'error': 'Pip is temporarily unavailable.'})
+                except (sqlite3.Error, InvalidTag):
+                    print('Private browser storage is unavailable.', file=sys.stderr)
+                    return self.send_json(503, {'error': 'Private browser storage is unavailable.'})
             if self.path in browser_paths:
                 if not self.server.browser_jobs:
                     return self.send_json(503, {'error': 'Pip’s mock browser queue is not configured.'})
@@ -569,6 +660,7 @@ class Handler(preview.Handler):
                     'shared_mailbox': bool(self.server.shared and user in self.server.shared.allowed_users),
                     'connected_mail': bool(self.server.mail and user in self.server.mail.allowed_users),
                     'browser_queue': bool(self.server.browser_jobs and user in self.server.browser_users),
+                    'private_browser': bool(self.server.private_browser_jobs and user in self.server.private_browser_users),
                 })
             if self.path in shared_paths:
                 shared = self.server.shared
@@ -576,7 +668,6 @@ class Handler(preview.Handler):
                     return self.send_json(503, {'error': 'Pip’s shared mailbox is not enabled.'})
                 if user not in shared.allowed_users:
                     return self.send_json(403, {'error': 'Pip’s shared mailbox is available to test accounts only.'})
-                from cryptography.exceptions import InvalidTag
                 from followup_monitor import OwnershipUnavailable
                 from shared_requests import SharedRequestError
                 try:
@@ -657,7 +748,6 @@ class Handler(preview.Handler):
                     return self.send_json(503, {'error': 'Mailbox connections are not enabled.'})
                 if user not in self.server.mail.allowed_users:
                     return self.send_json(403, {'error': 'Mailbox connections are available to test accounts only.'})
-                from cryptography.exceptions import InvalidTag
                 from mail_oauth import OAuthError
                 try:
                     mail = self.server.mail
@@ -869,13 +959,30 @@ def main():
     if bool(browser_jobs_path) != bool(worker_token) or (browser_jobs_path and not browser_users):
         raise ValueError('Browser job storage, worker token, and test-account allowlist must be configured together.')
     browser_jobs = BrowserJobs(browser_jobs_path) if browser_jobs_path else None
+    private_path = os.environ.get('PIP_PRIVATE_BROWSER_DB')
+    private_key_path = os.environ.get('PIP_PRIVATE_BROWSER_KEY_FILE')
+    private_token_path = os.environ.get('PIP_PRIVATE_BROWSER_WORKER_TOKEN_FILE')
+    private_users = {value.strip() for value in os.environ.get('PIP_PRIVATE_BROWSER_TEST_USERS', '').split(',')
+                     if value.strip()}
+    if any((private_path, private_key_path, private_token_path, private_users)) and not all(
+            (private_path, private_key_path, private_token_path, private_users)):
+        raise ValueError('Private browser storage, key, worker token, and test accounts must be configured together.')
+    private_jobs, private_token = None, None
+    if private_path:
+        from mail_connect import _secret_file
+        from private_browser_jobs import PrivateBrowserJobs
+        if not Path(private_path).is_file():
+            raise ValueError('The private browser database must already exist.')
+        private_jobs = PrivateBrowserJobs(private_path, _secret_file(private_key_path))
+        private_token = _secret_file(private_token_path).decode('utf-8').rstrip('\r\n')
     app = PublicServer(('127.0.0.1', 8766), Handler,
                        project=os.environ.get('SUPABASE_URL', ''),
                        key=os.environ.get('SUPABASE_PUBLISHABLE_KEY', ''),
                        origin=os.environ.get('PUBLIC_ORIGIN', ''),
                        tavily_key=tavily_key, quota=DailyQuota(quota_path), mail=mail,
                        admin=admin, followups=followups, browser_jobs=browser_jobs, worker_token=worker_token,
-                       browser_users=browser_users)
+                       browser_users=browser_users, private_browser_jobs=private_jobs,
+                       private_worker_token=private_token, private_browser_users=private_users)
     monitor_dsn_path = os.environ.get('PRYVATE_MONITOR_DSN_FILE')
     ownership = None
     if monitor_dsn_path:

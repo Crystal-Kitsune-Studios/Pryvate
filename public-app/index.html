@@ -137,6 +137,25 @@
         <div class="actions"><button type="button" id="browser-job-start">Start mock run</button><button type="button" class="secondary" id="browser-job-refresh">Refresh status</button></div>
         <p id="browser-jobs-status" role="status"></p><ul id="browser-jobs-list"></ul>
       </section>
+      <section class="card" id="private-browser" aria-labelledby="private-browser-title" hidden>
+        <p class="eyebrow">LIMITED SPOKEO TEST</p><h2 id="private-browser-title">Ask Pip to submit a Spokeo opt-out</h2>
+        <p>Test accounts only. Open the listing and verify it is yours. Pip attempts the reCAPTCHA checkbox and may try image challenges if local vision is configured; it cannot solve every challenge. Spokeo sends a confirmation link to the address you provide. Use an inbox where you can open that link; Pip's shared inbox does not expose links.</p>
+        <form id="private-browser-form">
+          <label>Exact Spokeo profile URL <input id="private-browser-listing" type="url" maxlength="1500" required></label>
+          <label>Email for Spokeo's confirmation <input id="private-browser-email" type="email" maxlength="254" required></label>
+          <label class="check"><input id="private-browser-verified" type="checkbox" required> I reviewed this listing and confirmed it matches.</label>
+          <label class="check"><input id="private-browser-authorized" type="checkbox" required> I am authorized to request its removal.</label>
+          <button type="submit">Prepare for review</button>
+        </form>
+        <p id="private-browser-status" role="status"></p>
+        <button type="button" class="secondary" id="private-browser-refresh">Refresh requests</button>
+        <ul id="private-browser-list"></ul>
+        <div id="private-browser-review" hidden>
+          <h3>Review the exact request</h3><pre id="private-browser-preview"></pre>
+          <p>Approval permits Pip to send these details to Spokeo. Submission is not proof of removal.</p>
+          <div class="actions"><button type="button" id="private-browser-approve">Approve submission</button><button type="button" class="secondary" id="private-browser-reject">Reject</button></div>
+        </div>
+      </section>
       <p id="features-status" role="status"></p>
       <section class="card shared-card" id="profile-card" aria-labelledby="profile-title" hidden>
         <p class="eyebrow">HELP PIP RECOGNIZE YOU</p><h2 id="profile-title">Your matching profile</h2>
