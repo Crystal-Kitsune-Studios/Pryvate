@@ -626,8 +626,8 @@ if (!url || !key) {
     let result = await send(path, body);
     if (!result.job) return result;
     const id = result.job;
-    for (let i = 0; i < 48; i++) {
-      await new Promise(resolve => setTimeout(resolve, 5000));
+    for (let i = 0; i < 28; i++) {
+      await new Promise(resolve => setTimeout(resolve, 10000));
       result = await send('/api/job', { id });
       if (!result.pending) return result;
     }
