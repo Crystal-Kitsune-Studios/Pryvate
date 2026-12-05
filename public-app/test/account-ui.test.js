@@ -325,6 +325,8 @@ test('shared mailbox requests require review and confirmation before sending', a
     }
     if (path === '/api/shared/reply') data = { replies: [{ from: 'Whitepages', subject: 'Reply', date: 'Mon, 01 Jan 2026 00:00:00 +0000',
       body: '<script>not executable</script>Reply text', truncated: false, attachments_omitted: true }] };
+    if (path === '/api/shared/state-rejection') data = { routing: { guidance: 'State-based rejection recorded.',
+      url: 'https://www.whitepages.com/privacy/consumer-rights' } };
     return { ok: true, headers: { get: () => 'application/json' }, async json() { return data; } };
   };
   ui = setup('', [{ id: 'entry', broker: 'Whitepages', listing_url: 'https://whitepages.com/name/Example/Place', status: 'not started', optout_url: 'https://whitepages.com/' }], { fetch });
@@ -362,6 +364,10 @@ test('shared mailbox requests require review and confirmation before sending', a
   assert.ok(replyPanel);
   assert.match(replyPanel.children.find(child => child.id === 'pre').textContent, /<script>not executable<\/script>/);
   assert.equal(replyPanel.children.some(child => /Attachments were omitted/.test(child.textContent)), true);
+  const recordRejection = replyPanel.children.find(child => child.textContent === 'Record state-based rejection');
+  await recordRejection.handlers.click();
+  assert.deepEqual(calls.at(-1), ['/api/shared/state-rejection', { id: 'request', confirm: true }]);
+  assert.match(ui.get('shared-status').textContent, /No email was sent/);
   await viewReply.handlers.click();
   assert.equal(replyPanel.hidden, true);
   ui.authChange('SIGNED_OUT', null);

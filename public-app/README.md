@@ -4,8 +4,8 @@ This is a separate account app, not the single-user preview. Review the privacy 
 configuration before making changes to the public service.
 The existing `preview/server.py` and its shared mailbox and request log must never be exposed publicly.
 The linked policy draft is `preview/site/privacy.html`; the static website build copies it alongside
-the public homepage. Confirm the contact inbox, retention practices, and legal requirements before
-publishing it.
+the public homepage. The published page remains a draft: confirm the contact inbox, retention practices,
+and legal requirements with the responsible operators and counsel before treating it as final.
 
 The app uses Supabase email/password accounts, user-owned checklist rows, Tavily search, and an
 opt-in AI explanation. The shared Pip mailbox, automatic sends, and private request history are not
@@ -21,11 +21,12 @@ The checklist review button only pre-fills the broker host and listing URL; it d
 verify a match, identify the official opt-out page, or submit a removal request.
 The test shared-mailbox flow asks for the user's residence state independently of the listing.
 `preview/privacy_states.json` contains a dated state-law reference; routing sends California users to
-DROP guidance and users in other listed states to an applicability review. It does not assert a right
-or deadline or assume the broker is covered. For other states it directs the user to the broker's
-official suppression process rather than preparing an email. Expired reference data fails to review.
-This is not the complete state-specific legal-email routing requested for a future release; state-law
-details, broker applicability, deadlines and rejection handling still need verification and review.
+DROP guidance and users in other listed states to an applicability review. A fresh, source-backed
+California/Whitepages entry adds conditional CCPA wording and a qualified deletion response period
+to the reviewed draft; exceptions and verification still apply. Other combinations do not assert
+a right or deadline. For other states it directs the user to the broker's official suppression process
+rather than preparing an email. Expired reference data does not produce legal wording. Full
+state-specific legal-email routing and broker applicability still need verification and review.
 For a checklist entry named Spokeo with a supported HTTPS profile URL, the dashboard provides a
 review and manual handoff: the user checks the listing and confirms authorization before opening
 Spokeo's official form. The user enters the displayed profile URL and an accessible email address,
@@ -42,6 +43,13 @@ from the shared inbox on demand. HTML is rendered as inert text, URL literals an
 omitted, links are not opened, and replies are not copied into the encrypted request database. If
 malformed MIME prevents safe body parsing, the dashboard shows reply headers and omits the body and
 attachments.
+After reading a reply, the owner can explicitly record a state-based rejection. The state and
+confirmation are stored in the encrypted request, and the rejection status is unencrypted metadata.
+Future requests from that account for the same broker and state, including existing unsent drafts,
+cannot be sent through this flow; new preparations direct the user to the broker's official
+suppression process. Replies are not authenticated or
+automatically classified; a user's confirmation is not proof of a broker's identity or legal position.
+Older requests without a saved residence state cannot record a rejection this way.
 Experimental mailbox and matching-profile controls are hidden until an authenticated capability check
 confirms the account is allowlisted. The API independently enforces the allowlists; hiding controls
 is not an authorization boundary. A failed capability check hides the controls.
@@ -149,6 +157,15 @@ Providers and backups may retain copies. Search results are incomplete and unver
 removal or resubmission, and must be reviewed by the user. Changes to the saved profile are not used
 until the user stops and re-enables searches. This worker and its retention need independent security
 and privacy review before wider use.
+
+Before finalizing the privacy-policy draft, the operator and counsel must confirm:
+
+- Who monitors `privacy@pryvate.me` and handles deletion requests, identity verification, and response deadlines.
+- Retention and deletion periods for Supabase, encrypted local databases, logs, backups, Mailcow, and
+  broker correspondence, including any copies outside Pryvate's control.
+- Tavily, Cloudflare, Supabase, email-provider, and Ollama processing and retention terms, including
+  whether current production logging or provider settings affect the no-training statement.
+- Applicable notices, user rights, contact details, and the legal basis for each feature and jurisdiction.
 
 For private testing only, `deploy/configure-shared-test.py` asks for the confirmed account ID,
 explicit permission to send a test email to Pip's own mailbox, and the mailbox password with hidden

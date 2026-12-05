@@ -2,6 +2,16 @@
   "last_verified": "2026-12-05",
   "source": "https://fpf.org/wp-content/uploads/2025/07/FPF-Effective-Dates-Chart-v1.7.pdf",
   "source_as_of": "2026-07-10",
+  "verified_broker_legal_email": {
+    "CA": {
+      "whitepages": {
+        "source": "https://www.whitepages.com/privacy/consumer-rights",
+        "law": "California Consumer Privacy Act (California Civil Code sections 1798.105, 1798.120, and 1798.130)",
+        "request": "If applicable, please delete eligible personal information and opt out of its sale or sharing, subject to verification and applicable exceptions.",
+        "deadline": "For a deletion request, section 1798.130 generally requires a response within 45 days of receipt, with a possible 45-day extension when reasonably necessary and notice is provided."
+      }
+    }
+  },
   "comprehensive": ["CA", "CO", "CT", "DE", "IN", "IA", "KY", "MD", "MN", "MT", "NE", "NH", "NJ", "OR", "RI", "TN", "TX", "UT", "VA"],
   "limited": ["FL"],
   "pending": {"AL": "2027-05-01", "LA": "2027-01-01", "OK": "2027-01-01", "VT": "2028-01-01"}

@@ -1145,6 +1145,22 @@ if (!url || !key) {
               if (reply.truncated) replyPanel.append(text('p', 'Reply text was shortened for display.'));
               if (reply.attachments_omitted) replyPanel.append(text('p', 'Attachments were omitted.'));
             }
+            const rejected = text('button', 'Record state-based rejection');
+            rejected.type = 'button'; rejected.className = 'secondary';
+            rejected.addEventListener('click', async () => {
+              if (!confirm('After reviewing the reply, confirm that it rejected this request because of your state? Future requests to this broker for that state will use its opt-out process.')) return;
+              rejected.disabled = true;
+              try {
+                const result = await pipRequest('/api/shared/state-rejection', { id: request.id, confirm: true });
+                if (viewRevision !== revision || sequence !== sharedReadSequence) return;
+                replyPanel.append(text('p', result.routing.guidance), link('Open official privacy process', result.routing.url));
+                message('shared-status', 'Rejection recorded. No email was sent.');
+              } catch (error) {
+                if (viewRevision === revision) message('shared-status', error.message);
+                rejected.disabled = false;
+              }
+            });
+            replyPanel.append(rejected);
             item.append(replyPanel);
             viewReply.textContent = 'Hide reply';
           } catch (error) {

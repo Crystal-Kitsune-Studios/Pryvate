@@ -44,18 +44,47 @@ class SharedService:
         broker = str(entry['broker']).strip().lower()
         entry_id = entry.get('id')
         routing = privacy_routing.route(data.get('state'), broker)
-        if routing['route'] == 'SUPPRESSION_FLOW':
-            return {'routing': routing}
-        draft, metadata = self.build_draft({'broker': broker, 'name': data.get('name'),
-                                            'place': data.get('place', ''), 'listing': entry.get('listing_url'),
-                                            'verified': True, 'authorized': True})
-        draft['listing'] = metadata['listing']
         with self.requests.lock:
             with self.guard(user, entry_id) as owned:
                 if owned is not True:
                     raise SharedRequestError('Account or checklist ownership is unavailable.')
+                if self.requests.has_state_rejection(user, broker, data['state']):
+                    routing = privacy_routing.suppression(broker)
+                    routing['guidance'] = ('You recorded a state-based rejection for this broker. '
+                                           + routing['guidance'])
+                if routing['route'] == 'SUPPRESSION_FLOW':
+                    return {'routing': routing}
+                draft, metadata = self.build_draft({'broker': broker, 'name': data.get('name'),
+                                                    'place': data.get('place', ''), 'listing': entry.get('listing_url'),
+                                                    'verified': True, 'authorized': True})
+                legal = routing.get('legal_email')
+                if legal:
+                    body, marker, closing = draft['body'].rpartition('\n\nThank you,\n')
+                    if not marker:
+                        raise SharedRequestError('The request draft could not be prepared safely.')
+                    draft['body'] = (f"{body}\n\nThe person I represent resides in California. Regarding the "
+                                     f"{legal['law']}: {legal['request']} {legal['deadline']}{marker}{closing}")
+                draft['listing'] = metadata['listing']
+                draft['routing_state'] = data['state']
                 request_id = self.requests.prepare(user, entry_id, broker, draft, consent=True)
         return {'id': request_id, 'draft': draft, 'routing': routing}
+
+    def record_state_rejection(self, user, request_id, confirmed):
+        if confirmed is not True:
+            raise ValueError('Review the reply and confirm the state-based rejection.')
+        with self.requests.lock:
+            self.replies(user, request_id)
+            context = self.requests.reply_context(user, request_id)
+            if not context:
+                raise SharedRequestError('No reply is awaiting review.')
+            with self.guard(user, context['checklist_id']) as owned:
+                if owned is not True:
+                    raise SharedRequestError('Account or checklist ownership is unavailable.')
+                request = self.requests.get(user, request_id)
+                self.requests.record_state_rejection(user, request_id)
+        routing = privacy_routing.suppression(request['broker'])
+        routing['guidance'] = 'State-based rejection recorded. ' + routing['guidance']
+        return routing
 
     def send_initial(self, user, request_id, confirmed, now):
         if confirmed is not True:

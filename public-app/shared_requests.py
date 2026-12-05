@@ -84,6 +84,8 @@ class SharedRequests:
                                'listing_hint', 'listing_previous'):
                     if column not in columns:
                         db.execute(f'ALTER TABLE shared_requests ADD COLUMN {column} TEXT')
+                if 'state_rejection' not in columns:
+                    db.execute('ALTER TABLE shared_requests ADD COLUMN state_rejection INTEGER NOT NULL DEFAULT 0')
                 # A process interrupted during delivery cannot know whether the message went out.
                 db.execute("UPDATE shared_requests SET state = 'uncertain' "
                            "WHERE state IN ('initial_sending', 'followup_sending')")
@@ -149,6 +151,41 @@ class SharedRequests:
             if not row or row['state'] != 'prepared':
                 raise SharedRequestError('Request is unavailable or already attempted.')
             return self._draft(row)
+
+    def has_state_rejection(self, user_id, broker, state):
+        _uuid(user_id)
+        if broker not in RECIPIENTS:
+            raise ValueError('Unsupported broker request.')
+        with self.lock, closing(sqlite3.connect(self.path)) as db:
+            db.row_factory = sqlite3.Row
+            rows = db.execute('SELECT * FROM shared_requests WHERE user_id = ? AND broker = ? AND state_rejection = 1',
+                              (user_id, broker)).fetchall()
+            for row in rows:
+                draft = self._draft(row)
+                if draft.get('state_rejection') is True and (state is None or draft.get('routing_state') == state):
+                    return True
+            return False
+
+    def record_state_rejection(self, user_id, request_id):
+        with self.lock:
+            row = self._row(user_id, request_id)
+            if not row or row['state'] != 'review':
+                raise SharedRequestError('No reply is awaiting review.')
+            draft = self._draft(row)
+            if not draft.get('routing_state'):
+                raise SharedRequestError('This older request has no recorded residence state; use the broker’s opt-out process.')
+            draft['state_rejection'] = True
+            nonce = os.urandom(12)
+            aad = json.dumps([row['id'], row['user_id'], row['checklist_id']], separators=(',', ':')).encode()
+            encrypted = nonce + self.cipher.encrypt(nonce, json.dumps(draft).encode(), aad)
+            with closing(sqlite3.connect(self.path)) as db:
+                db.execute('PRAGMA secure_delete = ON')
+                changed = db.execute("UPDATE shared_requests SET draft = ?, state_rejection = 1 "
+                                     "WHERE user_id = ? AND id = ? AND state = 'review'",
+                                     (encrypted, user_id, request_id))
+                db.commit()
+                if changed.rowcount != 1:
+                    raise SharedRequestError('Request is no longer available.')
 
     def waiting_after(self, last_id, limit=100):
         if not isinstance(last_id, str) or not isinstance(limit, int) or not 1 <= limit <= 100:
@@ -288,6 +325,8 @@ class SharedRequests:
                 if owned is not True:
                     raise SharedRequestError('Account or checklist ownership is unavailable.')
                 draft = self._draft(row)
+                if self.has_state_rejection(user_id, row['broker'], draft.get('routing_state')):
+                    raise SharedRequestError('A state-based rejection was recorded for this broker. Use its opt-out process instead.')
                 if not self._transition(request_id, 'prepared', 'initial_sending'):
                     raise SharedRequestError('Request is no longer available.')
                 try:

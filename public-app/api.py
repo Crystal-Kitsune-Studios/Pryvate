@@ -563,6 +563,7 @@ class Handler(preview.Handler):
                       '/api/mail/recent', '/api/mail/link', '/api/mail/linked', '/api/mail/unlink',
                       '/api/mail/check', '/api/mail/monitor')
         shared_paths = ('/api/shared/list', '/api/shared/prepare', '/api/shared/preview', '/api/shared/reply',
+                        '/api/shared/state-rejection',
                         '/api/shared/send', '/api/shared/cancel', '/api/shared/profile/get',
                         '/api/shared/profile/save', '/api/shared/profile/delete',
                         '/api/shared/weekly/get', '/api/shared/weekly/enable', '/api/shared/weekly/disable')
@@ -797,6 +798,10 @@ class Handler(preview.Handler):
                         if set(data) != {'id'}:
                             return self.send_json(400, {'error': 'Invalid reply request.'})
                         return self.send_json(200, {'replies': shared.replies(user, request_id)})
+                    if self.path == '/api/shared/state-rejection':
+                        if set(data) != {'id', 'confirm'}:
+                            return self.send_json(400, {'error': 'Invalid rejection confirmation.'})
+                        return self.send_json(200, {'routing': shared.record_state_rejection(user, request_id, data['confirm'])})
                     if self.path == '/api/shared/preview':
                         return self.send_json(200, {'draft': shared.requests.preview(user, request_id)})
                     if self.path == '/api/shared/cancel':

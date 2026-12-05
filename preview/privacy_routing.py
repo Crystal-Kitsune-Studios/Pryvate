@@ -15,6 +15,15 @@ POLICIES = {
 }
 
 
+def suppression(broker):
+    if broker not in POLICIES:
+        raise ValueError('Unsupported broker.')
+    policy = POLICIES[broker]
+    return {'route': 'SUPPRESSION_FLOW', 'guidance':
+            f'Use {policy["name"]}’s listing opt-out process. Review its requirements and complete it yourself.',
+            'url': policy['suppression']}
+
+
 def route(state, broker, *, today=None, config_path=CONFIG_PATH):
     if not isinstance(state, str) or state not in STATES:
         raise ValueError('Select the state where you live; use its two-letter abbreviation.')
@@ -28,10 +37,15 @@ def route(state, broker, *, today=None, config_path=CONFIG_PATH):
     if policy['honors_all_states']:
         return {'route': 'STANDARD_REQUEST', 'guidance': 'Review the request before sending.'}
     if state == 'CA':
-        return {'route': 'CA_DELETE_ACT', 'guidance':
-                'California residents can use the state DROP platform for participating data brokers. '
-                'This email does not submit a DROP request; coverage and exceptions vary.',
-                'url': 'https://consumer.drop.privacy.ca.gov/'}
+        result = {'route': 'CA_DELETE_ACT', 'guidance':
+                  'California residents can use the state DROP platform for participating data brokers. '
+                  'This email does not submit a DROP request; coverage and exceptions vary.',
+                  'url': 'https://consumer.drop.privacy.ca.gov/'}
+        if verified <= now and now - verified <= timedelta(days=180):
+            legal = config.get('verified_broker_legal_email', {}).get(state, {}).get(broker)
+            if legal:
+                result['legal_email'] = legal
+        return result
     if verified > now or now - verified > timedelta(days=180):
         return {'route': 'APPLICABILITY_REVIEW', 'guidance':
                 'The state-law reference needs updating. This request does not assert a legal right or deadline.'}
@@ -42,6 +56,4 @@ def route(state, broker, *, today=None, config_path=CONFIG_PATH):
     if state in config['pending'] and date.fromisoformat(config['pending'][state]) <= now:
         return {'route': 'APPLICABILITY_REVIEW', 'guidance':
                 'The state-law reference needs updating. This request does not assert a legal right or deadline.'}
-    return {'route': 'SUPPRESSION_FLOW', 'guidance':
-            f'Use {policy["name"]}’s listing opt-out process. Review its requirements and complete it yourself.',
-            'url': policy['suppression']}
+    return suppression(broker)
