@@ -7,7 +7,7 @@ from email.message import EmailMessage
 from email.utils import formatdate
 
 from shared_inbox import MAIL_HOST, MAIL_USER, REQUEST_ID
-from shared_requests import RECIPIENTS
+from shared_requests import RECIPIENTS, allowed_recipient
 
 SMTP_PORT = 465
 
@@ -32,7 +32,7 @@ def send_message(password, draft, message_id, reply_to=None, *, smtp_factory=Loc
     if reply_to is not None and (not isinstance(reply_to, str) or not REQUEST_ID.fullmatch(reply_to)):
         raise ValueError('Invalid request reference.')
     if (not isinstance(draft, dict) or draft.get('from') != MAIL_USER
-            or draft.get('to') not in RECIPIENTS.values()
+            or not any(allowed_recipient(broker, draft.get('to')) for broker in RECIPIENTS)
             or not isinstance(draft.get('subject'), str) or not draft['subject']
             or len(draft['subject']) > 204 or any(ord(char) < 32 or ord(char) == 127 for char in draft['subject'])
             or not isinstance(draft.get('body'), str) or not 1 <= len(draft['body']) <= 11000):

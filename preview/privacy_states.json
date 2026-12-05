@@ -2,6 +2,32 @@
   "last_verified": "2026-12-05",
   "source": "https://fpf.org/wp-content/uploads/2025/07/FPF-Effective-Dates-Chart-v1.7.pdf",
   "source_as_of": "2026-07-10",
+  "legal_email_templates": {
+    "broad_45": {
+      "source": "https://www.whitepages.com/privacy/consumer-rights",
+      "recipient": "support@whitepages.com",
+      "request": "If applicable, please delete eligible personal data and opt out of its sale, subject to authentication and applicable exceptions.",
+      "deadline": "For deletion requests, covered controllers generally must respond within 45 days of receipt, with a possible 45-day extension when reasonably necessary and notice and reasons are provided."
+    },
+    "provided_45": {
+      "source": "https://www.whitepages.com/privacy/consumer-rights",
+      "recipient": "support@whitepages.com",
+      "request": "If applicable, please delete eligible personal data the consumer provided to you and opt out of the sale of their personal data, subject to authentication and applicable exceptions. We do not claim a statutory deletion right for data obtained from other sources.",
+      "deadline": "For deletion requests, covered controllers generally must respond within 45 days of receipt, with a possible 45-day extension when reasonably necessary and notice and reasons are provided."
+    },
+    "provided_90": {
+      "source": "https://www.whitepages.com/privacy/consumer-rights",
+      "recipient": "support@whitepages.com",
+      "request": "If applicable, please delete eligible personal data the consumer provided to you and opt out of the sale of their personal data, subject to authentication and applicable exceptions. We do not claim a statutory deletion right for data obtained from other sources.",
+      "deadline": "For deletion requests, covered controllers generally must respond within 90 days of receipt, with a possible 45-day extension when reasonably necessary and notice and reasons are provided."
+    },
+    "verified_45": {
+      "source": "https://www.whitepages.com/privacy/consumer-rights",
+      "recipient": "support@whitepages.com",
+      "request": "If applicable, please delete eligible personal data and opt out of its sale, subject to authentication and applicable exceptions.",
+      "deadline": "For deletion requests, covered controllers generally must respond within 45 days of receiving a verified request, with a possible 45-day extension when reasonably necessary and notice and reasons are provided."
+    }
+  },
   "verified_broker_legal_email": {
     "CA": {
       "whitepages": {
@@ -10,7 +36,24 @@
         "request": "If applicable, please delete eligible personal information and opt out of its sale or sharing, subject to verification and applicable exceptions.",
         "deadline": "For a deletion request, section 1798.130 generally requires a response within 45 days of receipt, with a possible 45-day extension when reasonably necessary and notice is provided."
       }
-    }
+    },
+      "CO": {"whitepages": {"state_name": "Colorado", "law": "Colorado Privacy Act (Colorado Revised Statutes section 6-1-1306)", "statute": "https://olls.info/crs/crs2026-title-06.htm", "template": "broad_45"}},
+      "CT": {"whitepages": {"state_name": "Connecticut", "law": "Connecticut Data Privacy Act (Connecticut General Statutes section 42-518)", "statute": "https://cga.ct.gov/2026/sup/chap_743jj.htm", "template": "broad_45"}},
+      "DE": {"whitepages": {"state_name": "Delaware", "law": "Delaware Personal Data Privacy Act (Delaware Code title 6, section 12D-104)", "statute": "https://www.delcode.delaware.gov/title6/c012d/index.html", "template": "broad_45"}},
+      "IN": {"whitepages": {"state_name": "Indiana", "law": "Indiana Consumer Data Protection Act (Indiana Code title 24, article 15)", "statute": "https://iga.in.gov/laws/2026/ic/titles/24", "template": "broad_45"}},
+      "IA": {"whitepages": {"state_name": "Iowa", "law": "Iowa Consumer Data Protection Act (Iowa Code section 715D.3)", "statute": "https://www.legis.iowa.gov/docs/code/2026/715D.3.pdf", "template": "provided_90"}},
+      "KY": {"whitepages": {"state_name": "Kentucky", "law": "Kentucky Consumer Data Protection Act (Kentucky Revised Statutes section 367.3615)", "statute": "https://apps.legislature.ky.gov/law/statutes/statute.aspx?id=55838", "template": "broad_45"}},
+      "MD": {"whitepages": {"state_name": "Maryland", "law": "Maryland Online Data Privacy Act (Maryland Commercial Law section 14-4705)", "statute": "https://mgaleg.maryland.gov/2026RS/Statute_Web/gcl/14-4705.pdf", "template": "broad_45"}},
+      "MN": {"whitepages": {"state_name": "Minnesota", "law": "Minnesota Consumer Data Privacy Act (Minnesota Statutes section 325M.14)", "statute": "https://www.revisor.mn.gov/statutes/cite/325M.14", "template": "broad_45"}},
+      "MT": {"whitepages": {"state_name": "Montana", "law": "Montana Consumer Data Privacy Act (Montana Code Annotated section 30-14-2808)", "statute": "https://mca.legmt.gov/bills/mca/title_0300/chapter_0140/part_0280/section_0080/0300-0140-0280-0080.html", "template": "broad_45"}},
+      "NE": {"whitepages": {"state_name": "Nebraska", "law": "Nebraska Data Privacy Act (Nebraska Revised Statutes sections 87-1107 and 87-1108)", "statute": "https://nebraskalegislature.gov/laws/statutes.php?statute=87-1107", "template": "broad_45"}},
+      "NH": {"whitepages": {"state_name": "New Hampshire", "law": "New Hampshire Data Privacy Act (New Hampshire Revised Statutes section 507-H:4)", "statute": "https://gc.nh.gov/rsa/html/LII/507-H/507-H-4.htm", "template": "broad_45"}},
+      "NJ": {"whitepages": {"state_name": "New Jersey", "law": "New Jersey Data Privacy Act (New Jersey Statutes sections 56:8-166.7 and 56:8-166.10)", "statute": "https://pub.njleg.state.nj.us/Bills/2022/AL23/266_.DOCX", "template": "verified_45"}},
+      "OR": {"whitepages": {"state_name": "Oregon", "law": "Oregon Consumer Privacy Act (Oregon Revised Statutes sections 646A.574 and 646A.576)", "statute": "https://www.oregonlegislature.gov/bills_laws/ors/ors646a.html", "template": "broad_45"}},
+      "RI": {"whitepages": {"state_name": "Rhode Island", "law": "Rhode Island Data Transparency and Privacy Protection Act (Rhode Island General Laws sections 6-48.1-5 and 6-48.1-6)", "statute": "https://webserver.rilegislature.gov/Statutes/TITLE6/6-48.1/6-48.1-6.htm", "template": "broad_45"}},
+      "TX": {"whitepages": {"state_name": "Texas", "law": "Texas Data Privacy and Security Act (Texas Business and Commerce Code sections 541.051 and 541.052)", "statute": "https://statutes.capitol.texas.gov/GetStatute.aspx?Code=BC&Value=541.051", "template": "broad_45"}},
+      "UT": {"whitepages": {"state_name": "Utah", "law": "Utah Consumer Privacy Act (Utah Code sections 13-61-201 and 13-61-203)", "statute": "https://le.utah.gov/xcode/Title13/Chapter61/C13-61-S201_2026070120250507.html", "template": "provided_45"}},
+      "VA": {"whitepages": {"state_name": "Virginia", "law": "Virginia Consumer Data Protection Act (Virginia Code section 59.1-577)", "statute": "https://law.lis.virginia.gov/vacode/title59.1/chapter53/section59.1-577/", "template": "broad_45"}}
   },
   "comprehensive": ["CA", "CO", "CT", "DE", "IN", "IA", "KY", "MD", "MN", "MT", "NE", "NH", "NJ", "OR", "RI", "TN", "TX", "UT", "VA"],
   "limited": ["FL"],

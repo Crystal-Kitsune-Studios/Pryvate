@@ -62,17 +62,24 @@ class SharedService:
                     body, marker, closing = draft['body'].rpartition('\n\nThank you,\n')
                     if not marker:
                         raise SharedRequestError('The request draft could not be prepared safely.')
-                    draft['body'] = (f"{body}\n\nThe person I represent resides in California. Regarding the "
+                    residence = legal.get('state_name') if data['state'] != 'CA' else 'California'
+                    if not residence:
+                        raise SharedRequestError('The legal reference is incomplete.')
+                    draft['body'] = (f"{body}\n\nThe person I represent resides in {residence}. Regarding the "
                                      f"{legal['law']}: {legal['request']} {legal['deadline']}{marker}{closing}")
+                    if 'recipient' in legal:
+                        draft['to'] = legal['recipient']
                     draft['legal_routing'] = legal
                 draft['listing'] = metadata['listing']
                 draft['routing_state'] = data['state']
                 request_id = self.requests.prepare(user, entry_id, broker, draft, consent=True)
         return {'id': request_id, 'draft': draft, 'routing': routing}
 
-    def record_state_rejection(self, user, request_id, confirmed):
+    def record_state_rejection(self, user, request_id, confirmed, state=None):
         if confirmed is not True:
             raise ValueError('Review the reply and confirm the state-based rejection.')
+        if state is not None and (not isinstance(state, str) or state not in privacy_routing.STATES):
+            raise ValueError('Enter the two-letter state where you lived when this request was made.')
         with self.requests.lock:
             self.replies(user, request_id)
             context = self.requests.reply_context(user, request_id)
@@ -82,7 +89,7 @@ class SharedService:
                 if owned is not True:
                     raise SharedRequestError('Account or checklist ownership is unavailable.')
                 request = self.requests.get(user, request_id)
-                self.requests.record_state_rejection(user, request_id)
+                self.requests.record_state_rejection(user, request_id, state)
         routing = privacy_routing.suppression(request['broker'])
         routing['guidance'] = 'State-based rejection recorded. ' + routing['guidance']
         return routing
@@ -93,7 +100,7 @@ class SharedService:
         with self.requests.lock:
             draft = self.requests.preview(user, request_id)
             legal = draft.get('legal_routing')
-            if not legal and 'The person I represent resides in California. Regarding the California Consumer Privacy Act' in draft['body']:
+            if not legal and 'The person I represent resides in ' in draft['body']:
                 raise SharedRequestError('The legal reference cannot be verified. Do not send this draft; contact privacy@pryvate.me.')
             if legal:
                 request = self.requests.get(user, request_id)

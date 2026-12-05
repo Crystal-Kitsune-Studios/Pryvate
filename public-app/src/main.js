@@ -1145,13 +1145,20 @@ if (!url || !key) {
               if (reply.truncated) replyPanel.append(text('p', 'Reply text was shortened for display.'));
               if (reply.attachments_omitted) replyPanel.append(text('p', 'Attachments were omitted.'));
             }
+            const stateLabel = text('label', 'State where you lived when the request was made (required for older requests)');
+            const stateInput = document.createElement('input');
+            stateInput.type = 'text'; stateInput.maxLength = 2; stateInput.placeholder = 'e.g. CA';
+            stateLabel.append(stateInput);
+            replyPanel.append(stateLabel);
             const rejected = text('button', 'Record state-based rejection');
             rejected.type = 'button'; rejected.className = 'secondary';
             rejected.addEventListener('click', async () => {
               if (!confirm('After reviewing the reply, confirm that it rejected this request because of your state? Future requests to this broker for that state will use its opt-out process.')) return;
               rejected.disabled = true;
               try {
-                const result = await pipRequest('/api/shared/state-rejection', { id: request.id, confirm: true });
+                const result = await pipRequest('/api/shared/state-rejection', {
+                  id: request.id, confirm: true, state: stateInput.value.trim().toUpperCase() || null
+                });
                 if (viewRevision !== revision || sequence !== sharedReadSequence) return;
                 replyPanel.append(text('p', result.routing.guidance), link('Open official privacy process', result.routing.url));
                 message('shared-status', 'Rejection recorded. No email was sent.');

@@ -21,12 +21,14 @@ The checklist review button only pre-fills the broker host and listing URL; it d
 verify a match, identify the official opt-out page, or submit a removal request.
 The test shared-mailbox flow asks for the user's residence state independently of the listing.
 `preview/privacy_states.json` contains a dated state-law reference; routing sends California users to
-DROP guidance and users in other listed states to an applicability review. A fresh, source-backed
-California/Whitepages entry adds conditional CCPA wording and a qualified deletion response period
-to the reviewed draft; exceptions and verification still apply. Other combinations do not assert
-a right or deadline. For other states it directs the user to the broker's official suppression process
-rather than preparing an email. Expired reference data does not produce legal wording. Full
-state-specific legal-email routing and broker applicability still need verification and review.
+DROP guidance. Fresh, source-backed Whitepages entries add conditional state-specific wording and a
+qualified deletion response period to the reviewed draft. Iowa and Utah wording limits statutory
+deletion to data the consumer provided. Non-California requests use the recipient specified in the
+Whitepages consumer-rights policy, and follow-ups retain the reviewed recipient. Exceptions,
+verification and signed agent permission may apply. Unsupported combinations do not assert a right
+or deadline; some require applicability review and others use the broker's suppression process.
+Expired reference data does not produce legal wording. The policy and legal wording still require
+independent legal and operational review.
 If the legal reference expires or changes after a draft is prepared, sending that draft is blocked;
 the user must contact the privacy team rather than send wording that has not been re-reviewed.
 For a checklist entry named Spokeo with a supported HTTPS profile URL, the dashboard provides a
@@ -51,7 +53,8 @@ Future requests from that account for the same broker and state, including exist
 cannot be sent through this flow; new preparations direct the user to the broker's official
 suppression process. Replies are not authenticated or
 automatically classified; a user's confirmation is not proof of a broker's identity or legal position.
-Older requests without a saved residence state cannot record a rejection this way.
+For older requests without a saved residence state, the user must enter the state where they lived
+when the request was made; it is never inferred from the listing.
 Experimental mailbox and matching-profile controls are hidden until an authenticated capability check
 confirms the account is allowlisted. The API independently enforces the allowlists; hiding controls
 is not an authorization boundary. A failed capability check hides the controls.

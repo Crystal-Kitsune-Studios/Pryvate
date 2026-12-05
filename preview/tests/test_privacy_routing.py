@@ -35,10 +35,31 @@ class RoutingTests(unittest.TestCase):
             self.assertEqual(privacy_routing.route('CA', 'spokeo', today=date(2026, 12, 5))['route'],
                              'STANDARD_REQUEST')
 
+    def test_state_specific_whitepages_wording_and_scope(self):
+        for state in ('CO', 'CT', 'DE', 'IN', 'IA', 'KY', 'MD', 'MN', 'MT',
+                      'NE', 'NH', 'NJ', 'OR', 'RI', 'TX', 'UT', 'VA'):
+            with self.subTest(state=state):
+                result = privacy_routing.route(state, 'whitepages', today=date(2026, 12, 5))
+                self.assertEqual(result['route'], 'LEGAL_EMAIL')
+                self.assertEqual(result['legal_email']['recipient'], 'support@whitepages.com')
+                self.assertIn('If applicable', result['legal_email']['request'])
+                self.assertIn('signed written permission', result['guidance'])
+                self.assertIn('statute', result['legal_email'])
+        for state, days in (('IA', '90'), ('UT', '45')):
+            legal = privacy_routing.route(state, 'whitepages', today=date(2026, 12, 5))['legal_email']
+            self.assertIn('the consumer provided', legal['request'])
+            self.assertIn('do not claim a statutory deletion right for data obtained from other sources',
+                          legal['request'])
+            self.assertIn(f'{days} days', legal['deadline'])
+        self.assertIn('verified request',
+                      privacy_routing.route('NJ', 'whitepages', today=date(2026, 12, 5))['legal_email']['deadline'])
+        self.assertNotIn('legal_email', privacy_routing.route('CO', 'spokeo', today=date(2026, 12, 5)))
+
     def test_limited_and_expired_data_require_review(self):
-        for state in ('IA', 'UT', 'FL', 'MN'):
+        for state in ('FL', 'TN'):
             self.assertEqual(privacy_routing.route(state, 'whitepages', today=date(2026, 12, 5))['route'],
                              'APPLICABILITY_REVIEW')
+        self.assertNotIn('legal_email', privacy_routing.route('CO', 'whitepages', today=date(2027, 7, 1)))
         self.assertEqual(privacy_routing.route('LA', 'whitepages', today=date(2026, 12, 5))['route'],
                          'SUPPRESSION_FLOW')
         self.assertEqual(privacy_routing.route('LA', 'whitepages', today=date(2027, 1, 1))['route'],

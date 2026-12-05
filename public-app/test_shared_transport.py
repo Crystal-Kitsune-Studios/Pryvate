@@ -47,6 +47,11 @@ class SharedTransportTests(unittest.TestCase):
         with self.assertRaises(smtplib.SMTPException):
             send_message('password', self.draft, new_request_message_id(), smtp_factory=self.smtp)
 
+    def test_whitepages_support_is_an_allowed_envelope(self):
+        send_message('password', self.draft | {'to': 'support@whitepages.com'}, new_request_message_id(),
+                     smtp_factory=self.smtp)
+        self.assertEqual(self.smtp.sent[0][1]['to_addrs'], ['support@whitepages.com'])
+
 
 if __name__ == '__main__':
     unittest.main()

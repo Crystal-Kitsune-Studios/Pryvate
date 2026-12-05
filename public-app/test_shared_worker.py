@@ -104,6 +104,7 @@ class SharedWorkerTests(unittest.TestCase):
 
     def test_scheduled_followup_threads_once_and_later_reply_pauses_monitoring(self):
         for broker, recipient in (('whitepages', 'privacyrequest@whitepages.com'),
+                                  ('whitepages', 'support@whitepages.com'),
                                   ('spokeo', 'privacy@spokeo.com')):
             with self.subTest(broker=broker):
                 self._scheduled_followup(broker, recipient)

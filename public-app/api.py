@@ -799,9 +799,10 @@ class Handler(preview.Handler):
                             return self.send_json(400, {'error': 'Invalid reply request.'})
                         return self.send_json(200, {'replies': shared.replies(user, request_id)})
                     if self.path == '/api/shared/state-rejection':
-                        if set(data) != {'id', 'confirm'}:
+                        if set(data) not in ({'id', 'confirm'}, {'id', 'confirm', 'state'}):
                             return self.send_json(400, {'error': 'Invalid rejection confirmation.'})
-                        return self.send_json(200, {'routing': shared.record_state_rejection(user, request_id, data['confirm'])})
+                        return self.send_json(200, {'routing': shared.record_state_rejection(
+                            user, request_id, data['confirm'], data.get('state'))})
                     if self.path == '/api/shared/preview':
                         return self.send_json(200, {'draft': shared.requests.preview(user, request_id)})
                     if self.path == '/api/shared/cancel':

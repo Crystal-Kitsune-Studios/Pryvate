@@ -24,6 +24,16 @@ def suppression(broker):
             'url': policy['suppression']}
 
 
+def legal_email(config, state, broker):
+    legal = config.get('verified_broker_legal_email', {}).get(state, {}).get(broker)
+    if not legal:
+        return None
+    if 'template' not in legal:
+        return legal
+    template = config['legal_email_templates'][legal['template']]
+    return {**template, **legal}
+
+
 def route(state, broker, *, today=None, config_path=CONFIG_PATH):
     if not isinstance(state, str) or state not in STATES:
         raise ValueError('Select the state where you live; use its two-letter abbreviation.')
@@ -42,7 +52,7 @@ def route(state, broker, *, today=None, config_path=CONFIG_PATH):
                   'This email does not submit a DROP request; coverage and exceptions vary.',
                   'url': 'https://consumer.drop.privacy.ca.gov/'}
         if verified <= now and now - verified <= timedelta(days=180):
-            legal = config.get('verified_broker_legal_email', {}).get(state, {}).get(broker)
+            legal = legal_email(config, state, broker)
             if legal:
                 result['legal_email'] = legal
         return result
@@ -50,6 +60,12 @@ def route(state, broker, *, today=None, config_path=CONFIG_PATH):
         return {'route': 'APPLICABILITY_REVIEW', 'guidance':
                 'The state-law reference needs updating. This request does not assert a legal right or deadline.'}
     if state in config['comprehensive'] or state in config['limited']:
+        legal = legal_email(config, state, broker)
+        if legal:
+            return {'route': 'LEGAL_EMAIL', 'legal_email': legal, 'guidance':
+                    'Review the conditional legal wording and recipient. Coverage, exceptions and '
+                    'agent authorization depend on the business and the data; Whitepages may require '
+                    'signed written permission and independent identity verification.'}
         return {'route': 'APPLICABILITY_REVIEW', 'guidance':
                 'State-law coverage and exceptions depend on the business and the data. '
                 'This request asks for assistance without asserting a legal right or deadline.'}

@@ -101,6 +101,21 @@ class SharedRequestTests(unittest.TestCase):
                                                  send=lambda *args: sent.append(args), now=self.now + timedelta(days=28)))
         self.assertEqual(len(sent), 2)
 
+    def test_whitepages_support_recipient_is_broker_scoped_and_followed_up(self):
+        draft = self.draft | {'to': 'support@whitepages.com'}
+        with self.assertRaises(ValueError):
+            self.store.prepare(self.user, self.entry, 'spokeo', draft, consent=True)
+        with self.assertRaises(ValueError):
+            self.store.prepare(self.user, self.entry, 'whitepages',
+                               self.draft | {'to': 'privacy@spokeo.com'}, consent=True)
+        request = self.store.prepare(self.user, self.entry, 'whitepages', draft, consent=True)
+        sent = []
+        self.store.send_initial(self.user, request, guard=guard, send=lambda *args: sent.append(args), now=self.now)
+        self.assertTrue(self.store.send_followup(self.user, request, guard=guard, check=lambda *_: 'none',
+                                                send=lambda *args: sent.append(args), now=self.now + timedelta(days=14)))
+        self.assertEqual(sent[0][0]['to'], 'support@whitepages.com')
+        self.assertEqual(sent[1][0]['to'], 'support@whitepages.com')
+
     def test_unknown_reply_pauses_and_failed_check_cannot_send(self):
         request = self.prepare()
         self.store.send_initial(self.user, request, guard=guard, send=lambda *_: None, now=self.now)

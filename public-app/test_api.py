@@ -10,7 +10,7 @@ import time
 from types import SimpleNamespace
 import unittest
 from contextlib import closing, contextmanager
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from unittest.mock import patch
 from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qs, urlsplit
@@ -221,6 +221,45 @@ class EndpointTests(unittest.TestCase):
         self.assertEqual(self.post('/api/shared/prepare', {}, token='other')[0], 403)
         self.assertEqual(self.post('/api/shared/prepare', {})[0], 503)
 
+    def test_non_california_legal_draft_keeps_reviewed_state_and_recipient(self):
+        import optout
+        import privacy_routing
+        from shared_requests import SharedRequests
+        from shared_service import SharedService
+        entry_id = '21713c8a-4840-4ee9-8c12-54829b9c9ad0'
+        entry = {'id': entry_id, 'broker': 'Whitepages',
+                 'listing_url': 'https://www.whitepages.com/name/Jane-Example/Somewhere-CA'}
+        @contextmanager
+        def guard(user, checklist):
+            yield user == USER and checklist == entry_id
+        requests = SharedRequests(os.path.join(self.tempdir.name, f'shared-{time.time_ns()}.sqlite'), os.urandom(32))
+        self.addCleanup(requests.close)
+        sent = []
+        self.server.shared = SharedService(requests, [USER], guard, optout._build, lambda *args: sent.append(args))
+        self.server.get_shared_entry = lambda *_: entry
+        self.server.shared_monitor = SimpleNamespace(thread=SimpleNamespace(is_alive=lambda: True), healthy=True)
+        self.server.shared_listing_monitor = SimpleNamespace(thread=SimpleNamespace(is_alive=lambda: True), healthy=True)
+        body = {'checklist_id': entry_id, 'name': 'Jane Example', 'state': 'IA', 'verified': True, 'consent': True}
+        route = privacy_routing.route
+        with patch('shared_service.privacy_routing.route',
+                   side_effect=lambda state, broker: route(state, broker, today=date(2026, 12, 5))):
+            status, result = self.post('/api/shared/prepare', body)
+            self.assertEqual(status, 200)
+            draft = result['draft']
+            self.assertEqual(draft['to'], 'support@whitepages.com')
+            self.assertIn('resides in Iowa', draft['body'])
+            self.assertIn('90 days', draft['body'])
+            self.assertIn('the consumer provided', draft['body'])
+            self.assertNotIn('resides in California', draft['body'])
+            request_id = result['id']
+            with patch('shared_service.privacy_routing.route', return_value={'route': 'APPLICABILITY_REVIEW'}):
+                self.assertEqual(self.post('/api/shared/send', {'id': request_id, 'confirm': True})[0], 409)
+            self.assertEqual(sent, [])
+            with patch.object(api, 'mark_checklist_submitted', return_value=True):
+                self.assertEqual(self.post('/api/shared/send', {'id': request_id, 'confirm': True})[0], 200)
+            self.assertEqual(sent[0][0]['to'], 'support@whitepages.com')
+            self.assertEqual(sent[0][0]['body'], draft['body'])
+
     def test_spokeo_assistance_is_reviewed_and_allowlisted(self):
         import optout
         from shared_requests import SharedRequests
@@ -321,6 +360,7 @@ class EndpointTests(unittest.TestCase):
         self.assertEqual(self.post('/api/shared/state-rejection', {'id': request_id, 'confirm': True}, token='other')[0], 409)
         with patch.object(self.server.shared, 'fetch_replies', return_value=[]):
             self.assertEqual(self.post('/api/shared/state-rejection', {'id': request_id, 'confirm': True})[0], 409)
+        self.assertEqual(self.post('/api/shared/state-rejection', {'id': request_id, 'confirm': True, 'state': 'CO'})[0], 409)
         status, result = self.post('/api/shared/state-rejection', {'id': request_id, 'confirm': True})
         self.assertEqual(status, 200)
         self.assertEqual(result['routing']['route'], 'SUPPRESSION_FLOW')
@@ -334,6 +374,35 @@ class EndpointTests(unittest.TestCase):
         self.assertFalse(requests.has_state_rejection(OTHER_USER, 'whitepages', 'CA'))
         self.assertFalse(requests.has_state_rejection(USER, 'spokeo', 'CA'))
         self.assertNotIn(b'California', requests._row(USER, request_id)['draft'])
+
+    def test_legacy_rejection_requires_explicit_original_residence(self):
+        import optout
+        from shared_requests import SharedRequests
+        from shared_service import SharedService
+        entry_id = '21713c8a-4840-4ee9-8c12-54829b9c9ad0'
+        @contextmanager
+        def guard(user, checklist):
+            yield user == USER and checklist == entry_id
+        def fetch_replies(message_id, *, related_ids=()):
+            return [(f'From: broker@example.test\r\nIn-Reply-To: {message_id}\r\n\r\n'
+                     'We cannot process requests from your state.').encode()]
+        requests = SharedRequests(os.path.join(self.tempdir.name, f'legacy-{time.time_ns()}.sqlite'), os.urandom(32))
+        self.addCleanup(requests.close)
+        self.server.shared = SharedService(requests, [USER, OTHER_USER], guard, optout._build,
+                                           lambda *_: None, fetch_replies=fetch_replies)
+        draft = optout.make_draft({'broker': 'whitepages', 'name': 'Jane Example',
+                                   'listing': 'https://www.whitepages.com/name/Jane-Example/Somewhere',
+                                   'verified': True, 'authorized': True})
+        request_id = requests.prepare(USER, entry_id, 'whitepages', draft, consent=True)
+        self.assertTrue(requests._transition(request_id, 'prepared', 'review'))
+        data = {'id': request_id, 'confirm': True}
+        self.assertEqual(self.post('/api/shared/state-rejection', data)[0], 409)
+        self.assertEqual(self.post('/api/shared/state-rejection', data | {'state': 'XX'})[0], 400)
+        self.assertEqual(self.post('/api/shared/state-rejection', data | {'state': 'CA'}, token='other')[0], 409)
+        self.assertFalse(requests.has_state_rejection(USER, 'whitepages', 'CA'))
+        self.assertEqual(self.post('/api/shared/state-rejection', data | {'state': 'CA'})[0], 200)
+        self.assertTrue(requests.has_state_rejection(USER, 'whitepages', 'CA'))
+        self.assertFalse(requests.has_state_rejection(USER, 'whitepages', 'CO'))
 
     def test_features_are_authenticated_and_scoped_to_each_allowlist(self):
         self.server.shared = SimpleNamespace(allowed_users={USER})

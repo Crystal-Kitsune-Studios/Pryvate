@@ -365,8 +365,11 @@ test('shared mailbox requests require review and confirmation before sending', a
   assert.match(replyPanel.children.find(child => child.id === 'pre').textContent, /<script>not executable<\/script>/);
   assert.equal(replyPanel.children.some(child => /Attachments were omitted/.test(child.textContent)), true);
   const recordRejection = replyPanel.children.find(child => child.textContent === 'Record state-based rejection');
+  const stateLabel = replyPanel.children.find(child => /State where you lived/.test(child.textContent));
+  assert.equal(stateLabel.children[0].value, '');
+  stateLabel.children[0].value = ' ca ';
   await recordRejection.handlers.click();
-  assert.deepEqual(calls.at(-1), ['/api/shared/state-rejection', { id: 'request', confirm: true }]);
+  assert.deepEqual(calls.at(-1), ['/api/shared/state-rejection', { id: 'request', confirm: true, state: 'CA' }]);
   assert.match(ui.get('shared-status').textContent, /No email was sent/);
   await viewReply.handlers.click();
   assert.equal(replyPanel.hidden, true);

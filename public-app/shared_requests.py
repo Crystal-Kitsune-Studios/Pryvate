@@ -21,6 +21,12 @@ from shared_inbox import new_request_message_id
 
 SENDER = 'pip@pryvate.me'
 RECIPIENTS = {'whitepages': 'privacyrequest@whitepages.com', 'spokeo': 'privacy@spokeo.com'}
+EXTRA_RECIPIENTS = {'whitepages': frozenset({'support@whitepages.com'})}
+
+
+def allowed_recipient(broker, recipient):
+    return isinstance(recipient, str) and broker in RECIPIENTS and (recipient == RECIPIENTS[broker]
+                                     or recipient in EXTRA_RECIPIENTS.get(broker, ()))
 
 
 class SharedRequestError(Exception):
@@ -104,7 +110,7 @@ class SharedRequests:
             raise ValueError('Explicit authorization for the request and follow-up is required.')
         if broker not in RECIPIENTS or not isinstance(draft, dict):
             raise ValueError('Unsupported broker request.')
-        if (draft.get('from') != SENDER or draft.get('to') != RECIPIENTS[broker]
+        if (draft.get('from') != SENDER or not allowed_recipient(broker, draft.get('to'))
                 or not isinstance(draft.get('subject'), str) or not 1 <= len(draft['subject']) <= 200
                 or any(ord(char) < 32 or ord(char) == 127 for char in draft['subject'])
                 or not isinstance(draft.get('body'), str) or not 1 <= len(draft['body']) <= 10000):
@@ -166,14 +172,19 @@ class SharedRequests:
                     return True
             return False
 
-    def record_state_rejection(self, user_id, request_id):
+    def record_state_rejection(self, user_id, request_id, state=None):
         with self.lock:
             row = self._row(user_id, request_id)
             if not row or row['state'] != 'review':
                 raise SharedRequestError('No reply is awaiting review.')
             draft = self._draft(row)
-            if not draft.get('routing_state'):
-                raise SharedRequestError('This older request has no recorded residence state; use the broker’s opt-out process.')
+            original_state = draft.get('routing_state')
+            if not original_state and not state:
+                raise SharedRequestError('Enter the state where you lived when this request was made.')
+            if original_state and state and original_state != state:
+                raise SharedRequestError('The state does not match the state recorded for this request.')
+            if not original_state:
+                draft['routing_state'] = state
             draft['state_rejection'] = True
             nonce = os.urandom(12)
             aad = json.dumps([row['id'], row['user_id'], row['checklist_id']], separators=(',', ':')).encode()
@@ -398,7 +409,7 @@ class SharedRequests:
                 draft = self._draft(row)
                 followup = {
                     'from': SENDER,
-                    'to': RECIPIENTS[row['broker']],
+                    'to': draft['to'],
                     'subject': 'Re: ' + draft['subject'],
                     'body': ('Hello,\n\nI am following up on the privacy request below. '
                              'Please let me know its status and any next steps.\n\nThank you,\nPip\n\n'
