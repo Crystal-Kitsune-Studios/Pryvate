@@ -168,6 +168,18 @@ class PrivateBrowserJobs:
             db.commit()
         return changed == 1
 
+    def lease_owner(self, job_id, lease):
+        if (not isinstance(job_id, str) or not re.fullmatch(r'[0-9a-f]{32}', job_id)
+                or not isinstance(lease, str) or not re.fullmatch(r'[0-9a-f]{64}', lease)):
+            raise ValueError('Invalid browser job lease.')
+        lease_hash = hashlib.sha256(lease.encode()).hexdigest()
+        with closing(self.connect()) as db:
+            self._expire(db, int(time.time()))
+            row = db.execute(
+                "SELECT owner FROM private_browser_jobs WHERE id = ? AND state = 'running' AND lease_hash = ?",
+                (job_id, lease_hash)).fetchone()
+        return row['owner'] if row else None
+
     def status(self, owner, job_id):
         self._owner(owner)
         with closing(self.connect()) as db:

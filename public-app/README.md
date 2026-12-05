@@ -214,14 +214,15 @@ The separate private-browser queue connects the test-account dashboard to an enc
 and a worker that starts one disposable container per approved request. The owner must verify the
 listing and review the exact URL and email before approval. The browser attempts the reCAPTCHA
 checkbox and can make up to two image-grid attempts using an explicitly configured local vision model.
-Grid solving is experimental, has only been checked against synthetic challenges, and may not work
-with real or changing reCAPTCHA challenges. It does not provide a live takeover. A reported email receipt
+Grid solving and the optional dashboard takeover are experimental and may not work with real or
+changing reCAPTCHA challenges. A reported email receipt
 does not mean removal: the user must open Spokeo's confirmation link in their own accessible inbox.
 Pip's shared mailbox does not currently expose that link.
 
-This integration is **not ready for deployment or real personal data**. The image has not been
-validated on Pulsar, which does not currently have Podman installed, and a disposable container
-alone is not a sufficient multiuser security boundary. A read-only live form check through the
+This integration is **not ready for production or real personal data**. Offline tests on Pulsar
+exercised the pinned image with rootless Podman, Chromium sandboxing, the restricted proxy and a
+synthetic 403 takeover. A disposable container alone is not a sufficient multiuser security boundary.
+A read-only live form check through the
 isolated browser returned HTTP 403; the real form and submission flow remain unverified. Do not
 attempt to bypass access blocks. The worker derives a seccomp profile from the
 operator-provided runtime baseline, allowing `chroot` so Chromium's user-namespace sandbox can run
@@ -240,7 +241,29 @@ filesystem is mounted into the browser.
 
 Running jobs interrupted or left stale become uncertain and are never automatically retried; forced
 host termination can leave containers behind and requires operator cleanup. No confirmation-email
-processing or challenge resume is implemented.
+processing is implemented.
+
+An experimental dashboard takeover is separately disabled by default. When
+`PIP_PRIVATE_BROWSER_TAKEOVER=1` is set in both the API and private worker, a test-account owner can
+view the active browser and interact when a challenge or HTTP 403 is encountered. The owner must
+explicitly select Done or Cancel. A blocked response is not automatically retried; the request
+continues only if user interaction leads to a successful navigation to the original form.
+For a challenge, submission remains gated by the broker's verification and the previously approved
+details. Browser frames and actions are held in API memory for at most five minutes per session,
+scoped to the job owner, and cleared on completion or expiry. They are lost on API restart. The
+dashboard clears its view on sign-out. Do not type credentials or identity documents into the view.
+Interaction uses polling and may be slow or rate-limited at the edge; the API separately limits
+enabled, allowlisted takeover requests to 60 per minute per user, without consuming the general
+10-per-minute budget. On a rate-limited action the dashboard waits before refreshing rather than
+repeatedly retrying it. [Cloudflare's Free plan](https://developers.cloudflare.com/waf/rate-limiting-rules/)
+supports one rate-limiting rule, so the existing
+shared `/api/` edge limit cannot be split into a separate takeover limit on that plan. Users sharing
+an IP or making concurrent requests can still hit it. The session can end sooner if the worker's
+overall deadline is reached.
+Enable this only in a controlled test deployment after independently
+reviewing tenant isolation, image retention, the edge rate limit, and the worker's network boundary.
+Rebuild the pinned browser image when updating both worker and container code; older images do not
+support the takeover protocol. A live 403 is not bypassed, and real-site interaction is unverified.
 
 The feature is off by default. Its experimental API requires all of `PIP_PRIVATE_BROWSER_DB`
 (an existing private SQLite file), `PIP_PRIVATE_BROWSER_KEY_FILE` (a private file containing a
@@ -253,6 +276,49 @@ JSON profile (for example, `/usr/share/containers/seccomp.json` for the tested P
 Its runtime defaults to Podman and can be selected with `PIP_PRIVATE_BROWSER_RUNTIME`; the worker
 refuses non-rootless runtimes or disabled seccomp. Keep keys, tokens and request data out of source
 control and logs.
+
+For an isolated test deployment, first provision either a trusted HTTPS path or the restricted SSH
+socket described below from Pulsar to the Quasar API. The HTTPS transport validates the server
+certificate; do not enable a public route merely to make the worker reachable. Configure
+the API settings above using private files, an allowlist of test account IDs and a fresh token distinct
+from the mock worker token. The API service's writable state is restricted to
+`~/.local/state/pryvate`; place the private database there. Deploy `private_browser_takeover.py` with
+the API, build the dashboard, and leave the takeover setting disabled until the worker and test
+environment are ready.
+
+On Pulsar, copy the updated `preview/browser_prototype.py`, `preview/requirements-browser.txt`, and
+`preview/pulsar/` files into `~/pip-worker/preview/`. From the directory containing `preview/`,
+build the pinned image and obtain its immutable local image ID:
+
+```sh
+podman build -f preview/pulsar/PrivateBrowser.Dockerfile -t localhost/pryvate-private-browser:test preview
+podman image inspect localhost/pryvate-private-browser:test --format '{{.Id}}'
+```
+
+The base image is pinned to the tested x86-64 digest. Builds without a cached base or dependencies
+need network access. Copy `preview/pulsar/private-worker.env.example` to
+`~/.config/pip-worker/private-worker.env` with mode 0600; replace the placeholders with the trusted
+HTTPS origin, immutable image ID and absolute path to the same worker token in a private file on
+Pulsar. Copy `pip-private-browser-worker.service` to `~/.config/systemd/user/`, run
+`systemctl --user daemon-reload`, and enable it only after confirming the test configuration.
+The service uses the existing `~/pip-worker/venv/` Python and runs separately from the mock worker.
+Update and rebuild the worker image and API together; keep `PIP_PRIVATE_BROWSER_TAKEOVER=0` in the
+worker unless it is explicitly enabled on the API. Starting the worker can claim approved requests.
+Stop the service and disable the takeover flag in the API to roll back; a job interrupted after
+submission may be uncertain and must not be automatically retried.
+
+The optional `PIP_PRIVATE_BROWSER_SOCKET` selects HTTP over an SSH-forwarded Unix socket instead of
+HTTPS. SSH authenticates the pinned Quasar host key and encrypts traffic between hosts; HTTP travels
+only over the private local socket and Quasar's loopback interface. The socket and its parent must
+belong to the worker user and deny group and other access. Processes running as that same user can
+still impersonate or access the socket; this is not a boundary between workloads sharing a Unix user.
+Pulsar's `pip-private-api-tunnel.service` uses the dedicated key and known-hosts file in
+`~/.config/pip-worker/tunnel/` and forwards only to Quasar's API on `127.0.0.1:8766`. The SSH key
+must be restricted on Quasar to that destination and denied shell access. Install and start the
+tunnel service separately, set the socket path in the worker environment, and install the provided
+`pip-private-browser-worker.service.d/ssh-tunnel.conf` drop-in under `~/.config/systemd/user/`.
+Reload systemd before enabling the worker. A missing or insecure socket fails closed, without falling
+back to HTTPS or public routes. Do not start the private worker until staging is authorized.
 
 Set `PIP_PRIVATE_BROWSER_VISION_MODEL` to an installed vision-capable Ollama model to enable the
 optional image-grid attempt; `PIP_PRIVATE_BROWSER_VISION_PORT` defaults to 11434 and

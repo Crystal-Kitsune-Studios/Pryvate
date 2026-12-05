@@ -20,6 +20,9 @@ let loadBrowserJobs = () => {};
 let browserJobTimer = null;
 let privateJobTimer = null;
 let privateBrowserDraft = null;
+let privateTakeoverEnabled = false;
+let privateTakeover = null;
+let privateTakeoverTimer = null;
 let lastSearch = null;
 let dashboardCounts = null;
 let checklistEntries = null;
@@ -104,6 +107,13 @@ function setView(user) {
     if (privateJobTimer) clearTimeout(privateJobTimer);
     privateJobTimer = null;
     privateBrowserDraft = null;
+    privateTakeoverEnabled = false;
+    privateTakeover = null;
+    if (privateTakeoverTimer) clearTimeout(privateTakeoverTimer);
+    privateTakeoverTimer = null;
+    $('private-takeover').hidden = true;
+    $('private-takeover-image').removeAttribute('src');
+    $('private-takeover-text').value = '';
     $('private-browser').hidden = true;
     $('private-browser-form').reset();
     $('private-browser-list').replaceChildren();
@@ -617,10 +627,16 @@ if (!url || !key) {
         'Content-Type': 'application/json', 'Authorization': `Bearer ${active.access_token}`
       }, body: JSON.stringify(payload) });
       if (!response.headers.get('content-type')?.toLowerCase().includes('application/json')) {
-        throw new Error(response.status === 429 ? 'Too many requests; please wait.' : 'Pip is temporarily unavailable.');
+        const failure = new Error(response.status === 429 ? 'Too many requests; please wait.' : 'Pip is temporarily unavailable.');
+        failure.status = response.status;
+        throw failure;
       }
       const result = await response.json();
-      if (!response.ok) throw new Error(result.error || 'Pip could not complete the request.');
+      if (!response.ok) {
+        const failure = new Error(result.error || 'Pip could not complete the request.');
+        failure.status = response.status;
+        throw failure;
+      }
       return result;
     }
     let result = await send(path, body);
@@ -742,11 +758,16 @@ if (!url || !key) {
           });
           row.append(button);
         }
+        if (job.state === 'running' && privateTakeoverEnabled) {
+          const button = text('button', 'Open browser assistance'); button.type = 'button';
+          button.addEventListener('click', () => openPrivateTakeover(job.id, viewRevision));
+          row.append(button);
+        }
         list.append(row);
       }
       if (!jobs.length) list.append(text('li', 'No private browser requests yet.'));
       if (privateJobTimer) clearTimeout(privateJobTimer);
-      privateJobTimer = jobs.some(job => ['ready', 'running'].includes(job.state))
+      privateJobTimer = !privateTakeover && jobs.some(job => ['ready', 'running'].includes(job.state))
         ? setTimeout(() => loadPrivateBrowserJobs(revision), 20000) : null;
     } catch (error) {
       if (viewRevision === revision) message('private-browser-status', error.message);
@@ -803,6 +824,105 @@ if (!url || !key) {
     });
   }
   $('private-browser-refresh').addEventListener('click', () => loadPrivateBrowserJobs(revision));
+  async function openPrivateTakeover(jobId, viewRevision) {
+    if (privateJobTimer) clearTimeout(privateJobTimer);
+    if (privateTakeoverTimer) clearTimeout(privateTakeoverTimer);
+    privateTakeover = { jobId, viewRevision, frame: null, busy: false };
+    $('private-takeover').hidden = false;
+    $('private-takeover-image').removeAttribute('src');
+    await refreshPrivateTakeover(privateTakeover);
+  }
+  async function refreshPrivateTakeover(state) {
+    if (privateTakeover !== state || revision !== state.viewRevision) return;
+    try {
+      const frame = await pipRequest('/api/private-browser/takeover', { id: state.jobId });
+      if (privateTakeover !== state || revision !== state.viewRevision) return;
+      if (state.busy && frame.id === state.frame?.id && frame.sequence === state.frame?.sequence) {
+        privateTakeoverTimer = setTimeout(() => refreshPrivateTakeover(state), 2000);
+        return;
+      }
+      state.frame = frame;
+      state.busy = false;
+      $('private-takeover-image').src = `data:image/jpeg;base64,${frame.image}`;
+      message('private-takeover-status', frame.reason === 'blocked'
+        ? 'The site denied access. You can inspect the page, but Pip cannot override the denial.'
+        : 'Complete the challenge, then select Done.');
+    } catch (error) {
+      if (privateTakeover !== state || revision !== state.viewRevision) return;
+      state.busy = false;
+      state.frame = null;
+      $('private-takeover-image').removeAttribute('src');
+      message('private-takeover-status', error.message);
+    }
+    if (privateTakeover === state) {
+      privateTakeoverTimer = setTimeout(() => refreshPrivateTakeover(state), state.busy ? 2000 : 15000);
+    }
+  }
+  async function privateTakeoverAction(action) {
+    const state = privateTakeover;
+    if (!state?.frame || state.busy) return;
+    state.busy = true;
+    if (privateTakeoverTimer) clearTimeout(privateTakeoverTimer);
+    try {
+      await pipRequest('/api/private-browser/takeover', {
+        id: state.jobId, session: state.frame.id, sequence: state.frame.sequence, action
+      });
+      if (privateTakeover !== state || revision !== state.viewRevision) return;
+      if (action.type === 'continue' || action.type === 'cancel') {
+        privateTakeover = null;
+        $('private-takeover').hidden = true;
+        $('private-takeover-image').removeAttribute('src');
+        $('private-takeover-text').value = '';
+        loadPrivateBrowserJobs(revision);
+        return;
+      }
+      message('private-takeover-status', 'Waiting for the browser to update…');
+    } catch (error) {
+      if (privateTakeover !== state || revision !== state.viewRevision) return;
+      state.busy = false;
+      if (error.status === 429) {
+        state.frame = null;
+        $('private-takeover-image').removeAttribute('src');
+        message('private-takeover-status', 'Too many requests. Waiting before checking the browser again.');
+        privateTakeoverTimer = setTimeout(() => refreshPrivateTakeover(state), 15000);
+        return;
+      }
+      message('private-takeover-status', error.message);
+    }
+    if (privateTakeover === state) {
+      privateTakeoverTimer = setTimeout(() => refreshPrivateTakeover(state), 2000);
+    }
+  }
+  $('private-takeover-image').addEventListener('click', event => {
+    const bounds = event.currentTarget.getBoundingClientRect();
+    const x = Math.floor((event.clientX - bounds.left) * 1024 / bounds.width);
+    const y = Math.floor((event.clientY - bounds.top) * 768 / bounds.height);
+    if (x >= 0 && x < 1024 && y >= 0 && y < 768) privateTakeoverAction({ type: 'click', x, y });
+  });
+  $('private-takeover-refresh').addEventListener('click', () => privateTakeoverAction({ type: 'refresh' }));
+  for (const [id, direction] of [['private-takeover-up', 'up'], ['private-takeover-down', 'down']]) {
+    $(id).addEventListener('click', () => privateTakeoverAction({ type: 'scroll', direction }));
+  }
+  for (const [id, key] of [['private-takeover-tab', 'Tab'], ['private-takeover-backspace', 'Backspace'], ['private-takeover-enter', 'Enter']]) {
+    $(id).addEventListener('click', () => privateTakeoverAction({ type: 'key', key }));
+  }
+  $('private-takeover-type').addEventListener('click', () => {
+    const input = $('private-takeover-text');
+    if (input.value && privateTakeover?.frame && !privateTakeover.busy) {
+      privateTakeoverAction({ type: 'text', text: input.value });
+      input.value = '';
+    }
+  });
+  $('private-takeover-continue').addEventListener('click', () => privateTakeoverAction({ type: 'continue' }));
+  $('private-takeover-cancel').addEventListener('click', () => privateTakeoverAction({ type: 'cancel' }));
+  $('private-takeover-close').addEventListener('click', () => {
+    privateTakeover = null;
+    if (privateTakeoverTimer) clearTimeout(privateTakeoverTimer);
+    $('private-takeover').hidden = true;
+    $('private-takeover-image').removeAttribute('src');
+    $('private-takeover-text').value = '';
+    loadPrivateBrowserJobs(revision);
+  });
   loadFeatures = async function (viewRevision) {
     const sequence = ++featureSequence;
     try {
@@ -812,6 +932,7 @@ if (!url || !key) {
       $('connected-mail-card').hidden = features.connected_mail !== true;
       $('browser-jobs').hidden = features.browser_queue !== true;
       $('private-browser').hidden = features.private_browser !== true;
+      privateTakeoverEnabled = features.private_takeover === true;
       message('features-status', '');
       if (features.browser_queue === true) loadBrowserJobs(viewRevision);
       if (features.private_browser === true) loadPrivateBrowserJobs(viewRevision);

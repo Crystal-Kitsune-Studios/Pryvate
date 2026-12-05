@@ -1,9 +1,11 @@
 import json
+import io
 import os
 import sys
 import unittest
 from pathlib import Path
 from urllib.parse import urlsplit
+from unittest.mock import MagicMock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'pulsar'))
 import spokeo_container
@@ -16,6 +18,20 @@ except ImportError:
 
 LISTING = 'https://www.spokeo.com/Example/City/CA/p12345678'
 EMAIL = 'person@example.test'
+
+
+class TakeoverProtocolTests(unittest.TestCase):
+    def test_refresh_publishes_new_frame_and_cancel_stops(self):
+        page = MagicMock()
+        page.screenshot.side_effect = [b'first', b'second']
+        output = io.StringIO()
+        result = spokeo_container.interactive_takeover(
+            page, 'challenge', io.BytesIO(b'{"type":"refresh"}\n{"type":"cancel"}\n'), output)
+        self.assertFalse(result)
+        frames = [json.loads(line) for line in output.getvalue().splitlines()]
+        self.assertEqual(len(frames), 2)
+        self.assertNotEqual(frames[0]['image'], frames[1]['image'])
+        page.mouse.click.assert_not_called()
 
 
 @unittest.skipUnless(sync_playwright, 'Playwright is not installed')
@@ -110,6 +126,26 @@ class SpokeoBrowserTests(unittest.TestCase):
         self.assertEqual(spokeo_container.run(self.page, LISTING, EMAIL), 'failed')
         self.assertEqual(self.submissions, [])
 
+    def test_denied_page_is_available_for_takeover_but_never_submitted(self):
+        self.form_status = 403
+        seen = []
+        def takeover(page, reason):
+            seen.append((reason, page.locator('body').inner_text()))
+            return True
+        self.assertEqual(spokeo_container.run(self.page, LISTING, EMAIL, takeover=takeover), 'failed')
+        self.assertEqual(seen, [('blocked', 'Access unavailable')])
+        self.assertEqual(self.submissions, [])
+
+    def test_denied_page_can_continue_after_user_navigation_to_successful_form(self):
+        self.form_status = 403
+        def takeover(page, reason):
+            self.assertEqual(reason, 'blocked')
+            self.form_status = 200
+            page.goto(spokeo_container.FORM_URL)
+            return True
+        self.assertEqual(spokeo_container.run(self.page, LISTING, EMAIL, takeover=takeover), 'awaiting_email')
+        self.assertEqual(len(self.submissions), 1)
+
     def test_unknown_broker_response_is_not_a_success(self):
         self.notice = 'Try again later.'
         self.assertEqual(spokeo_container.run(self.page, LISTING, EMAIL), 'uncertain')
@@ -118,6 +154,41 @@ class SpokeoBrowserTests(unittest.TestCase):
     def test_challenge_does_not_submit(self):
         self.verify = False
         self.assertEqual(spokeo_container.run(self.page, LISTING, EMAIL), 'challenge_required')
+        self.assertEqual(self.submissions, [])
+
+    def test_manual_challenge_requires_verification_and_unchanged_details(self):
+        self.verify = False
+        def verified(page, reason):
+            self.assertEqual(reason, 'challenge')
+            page.locator('input[name="recaptcha"]').evaluate("(el) => el.value = 'synthetic-token'")
+            return True
+        self.assertEqual(spokeo_container.run(self.page, LISTING, EMAIL, takeover=verified), 'awaiting_email')
+        self.assertEqual(len(self.submissions), 1)
+
+    def test_manual_challenge_cannot_submit_changed_details(self):
+        self.verify = False
+        def changed(page, reason):
+            page.locator('input[name="recaptcha"]').evaluate("(el) => el.value = 'synthetic-token'")
+            page.locator('input[name="email"]').fill('other@example.test')
+            return True
+        self.assertEqual(spokeo_container.run(self.page, LISTING, EMAIL, takeover=changed), 'failed')
+        self.assertEqual(self.submissions, [])
+
+    def test_manual_challenge_cannot_submit_without_verification(self):
+        self.verify = False
+        self.assertEqual(spokeo_container.run(self.page, LISTING, EMAIL, takeover=lambda page, reason: True),
+                         'challenge_required')
+        self.assertEqual(self.submissions, [])
+
+    def test_manual_click_cannot_bypass_submission_guard(self):
+        self.verify = False
+        def premature_submit(page, reason):
+            page.locator('input[name="recaptcha"]').evaluate("(el) => el.value = 'synthetic-token'")
+            page.locator('button[type="submit"]').click()
+            page.wait_for_timeout(200)
+            return False
+        self.assertEqual(spokeo_container.run(self.page, LISTING, EMAIL, takeover=premature_submit),
+                         'challenge_required')
         self.assertEqual(self.submissions, [])
 
     def test_image_challenge_requires_broker_verification_before_submission(self):

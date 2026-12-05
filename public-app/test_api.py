@@ -1,4 +1,5 @@
 import http.client
+import base64
 import io
 import json
 import os
@@ -154,6 +155,7 @@ class EndpointTests(unittest.TestCase):
         self.server.private_browser_jobs = None
         self.server.private_worker_token = None
         self.server.private_browser_users = frozenset()
+        self.server.private_takeovers = None
         self.server.shared_monitor = None
         self.server.shared_listing_monitor = None
         self.server.get_shared_entry = api.shared_checklist_entry
@@ -276,13 +278,13 @@ class EndpointTests(unittest.TestCase):
         self.server.mail = SimpleNamespace(allowed_users={OTHER_USER})
         self.assertEqual(self.post('/api/features', {}, token=None)[0], 401)
         self.assertEqual(self.post('/api/features', {})[1],
-                         {'shared_mailbox': True, 'connected_mail': False, 'browser_queue': False, 'private_browser': False})
+                         {'shared_mailbox': True, 'connected_mail': False, 'browser_queue': False, 'private_browser': False, 'private_takeover': False})
         self.assertEqual(self.post('/api/features', {}, token='other')[1],
-                         {'shared_mailbox': False, 'connected_mail': True, 'browser_queue': False, 'private_browser': False})
+                         {'shared_mailbox': False, 'connected_mail': True, 'browser_queue': False, 'private_browser': False, 'private_takeover': False})
         self.server.shared = None
         self.server.mail = None
         self.assertEqual(self.post('/api/features', {})[1],
-                         {'shared_mailbox': False, 'connected_mail': False, 'browser_queue': False, 'private_browser': False})
+                         {'shared_mailbox': False, 'connected_mail': False, 'browser_queue': False, 'private_browser': False, 'private_takeover': False})
 
     def test_private_browser_review_and_worker_are_scoped(self):
         from private_browser_jobs import PrivateBrowserJobs
@@ -331,6 +333,79 @@ class EndpointTests(unittest.TestCase):
         with sqlite3.connect(path) as db:
             db.execute("UPDATE private_browser_jobs SET revision = 'tampered'")
         self.assertEqual(self.post('/api/private-browser/preview', {'id': created['id']})[0], 503)
+
+    def test_takeover_requires_owner_and_current_worker_lease(self):
+        from private_browser_jobs import PrivateBrowserJobs
+        self.server.private_browser_jobs = PrivateBrowserJobs(
+            os.path.join(self.tempdir.name, f'takeover-{time.time_ns()}.sqlite'), b'k' * 32)
+        self.server.private_worker_token = 'p' * 48
+        self.server.private_browser_users = frozenset({USER, OTHER_USER})
+        jobs = self.server.private_browser_jobs
+        job = jobs.create(USER, 'https://www.spokeo.com/Example/City/CA/p12345678', 'person@example.test')
+        self.assertTrue(jobs.review(USER, job['id'], job['revision'], True))
+        claimed = jobs.claim()
+        worker = {'Authorization': 'Bearer ' + self.server.private_worker_token}
+        frame = {'id': job['id'], 'lease': claimed['lease'], 'reason': 'challenge',
+                 'image': base64.b64encode(b'\xff\xd8\xffsynthetic').decode()}
+        self.assertEqual(self.post('/api/private-worker/takeover-frame', frame, extra_headers=worker)[0], 404)
+        self.server.private_takeovers = api.Takeovers()
+        self.assertEqual(self.post('/api/private-worker/takeover-frame',
+                                   frame | {'lease': '0' * 64}, extra_headers=worker)[0], 409)
+        self.assertEqual(self.post('/api/private-worker/takeover-frame', frame,
+                                   extra_headers={'Authorization': 'Bearer wrong'})[0], 401)
+        status, published = self.post('/api/private-worker/takeover-frame', frame, extra_headers=worker)
+        self.assertEqual(status, 200)
+        self.assertEqual(self.post('/api/private-browser/takeover', {'id': job['id']}, token='other')[0], 404)
+        status, viewed = self.post('/api/private-browser/takeover', {'id': job['id']})
+        self.assertEqual(status, 200)
+        self.assertEqual(viewed['image'], frame['image'])
+        action = {'id': job['id'], 'session': published['session'],
+                  'sequence': published['sequence'], 'action': {'type': 'cancel'}}
+        self.assertEqual(self.post('/api/private-browser/takeover', action, token='other')[0], 404)
+        self.assertEqual(self.post('/api/private-browser/takeover',
+                                   action | {'action': {'type': 'click', 'x': 1024, 'y': 0}})[0], 400)
+        self.assertEqual(self.post('/api/private-browser/takeover', action)[0], 200)
+        wait = {'id': job['id'], 'lease': claimed['lease'], 'session': published['session'],
+                'sequence': published['sequence']}
+        self.assertEqual(self.post('/api/private-worker/takeover-wait', wait, extra_headers=worker)[1]['action'],
+                         {'type': 'cancel'})
+        self.assertEqual(self.post('/api/private-browser/takeover', action)[0], 409)
+        self.assertEqual(self.post('/api/private-worker/finish',
+                                   {'id': job['id'], 'lease': claimed['lease'], 'outcome': 'failed'},
+                                   extra_headers=worker)[0], 200)
+        self.assertEqual(self.post('/api/private-browser/takeover', {'id': job['id']})[0], 404)
+
+    def test_takeover_long_poll_unblocks_when_owner_acts(self):
+        from private_browser_jobs import PrivateBrowserJobs
+        self.server.private_browser_jobs = PrivateBrowserJobs(
+            os.path.join(self.tempdir.name, f'takeover-wait-{time.time_ns()}.sqlite'), b'k' * 32)
+        self.server.private_worker_token = 'p' * 48
+        self.server.private_browser_users = frozenset({USER})
+        self.server.private_takeovers = api.Takeovers()
+        jobs = self.server.private_browser_jobs
+        job = jobs.create(USER, 'https://www.spokeo.com/Example/City/CA/p12345678', 'person@example.test')
+        jobs.review(USER, job['id'], job['revision'], True)
+        claimed = jobs.claim()
+        worker = {'Authorization': 'Bearer ' + self.server.private_worker_token}
+        status, frame = self.post('/api/private-worker/takeover-frame', {
+            'id': job['id'], 'lease': claimed['lease'], 'reason': 'challenge',
+            'image': base64.b64encode(b'\xff\xd8\xffsynthetic').decode(),
+        }, extra_headers=worker)
+        self.assertEqual(status, 200)
+        responses = []
+        wait = {'id': job['id'], 'lease': claimed['lease'],
+                'session': frame['session'], 'sequence': frame['sequence']}
+        thread = threading.Thread(target=lambda: responses.append(
+            self.post('/api/private-worker/takeover-wait', wait, extra_headers=worker)))
+        thread.start()
+        try:
+            action = {'id': job['id'], 'session': frame['session'], 'sequence': frame['sequence'],
+                      'action': {'type': 'click', 'x': 20, 'y': 30}}
+            self.assertEqual(self.post('/api/private-browser/takeover', action)[0], 200)
+        finally:
+            thread.join(timeout=5)
+        self.assertFalse(thread.is_alive())
+        self.assertEqual(responses, [(200, {'action': {'type': 'click', 'x': 20, 'y': 30}})])
 
     def test_matching_profile_is_private_and_requires_consent_and_account_guard(self):
         from shared_requests import SharedRequests
@@ -469,6 +544,28 @@ class EndpointTests(unittest.TestCase):
         for _ in range(10):
             self.assertNotEqual(self.post('/api/email', {'message': 'Hello'})[0], 429)
         self.assertEqual(self.post('/api/email', {'message': 'Hello'})[0], 429)
+
+    def test_takeover_has_a_separate_bounded_rate_limit_for_allowlisted_users(self):
+        from private_browser_jobs import PrivateBrowserJobs
+        self.server.private_browser_jobs = PrivateBrowserJobs(
+            os.path.join(self.tempdir.name, f'takeover-rate-{time.time_ns()}.sqlite'), b'k' * 32)
+        self.server.private_browser_users = frozenset({USER})
+        self.server.private_takeovers = api.Takeovers()
+        jobs = self.server.private_browser_jobs
+        job = jobs.create(USER, 'https://www.spokeo.com/Example/City/CA/p12345678', 'person@example.test')
+        jobs.review(USER, job['id'], job['revision'], True)
+        jobs.claim()
+        self.server.private_takeovers.publish(
+            job['id'], USER, base64.b64encode(b'\xff\xd8\xffsynthetic').decode(), 'challenge')
+        for _ in range(10):
+            self.assertNotEqual(self.post('/api/email', {'message': 'Hello'})[0], 429)
+        self.assertEqual(self.post('/api/email', {'message': 'Hello'})[0], 429)
+        for _ in range(60):
+            self.assertEqual(self.post('/api/private-browser/takeover', {'id': job['id']})[0], 200)
+        self.assertEqual(self.post('/api/private-browser/takeover', {'id': job['id']})[0], 429)
+        for _ in range(10):
+            self.assertEqual(self.post('/api/private-browser/takeover', {'id': job['id']}, token='other')[0], 403)
+        self.assertEqual(self.post('/api/private-browser/takeover', {'id': job['id']}, token='other')[0], 429)
 
     def test_ai_capacity_rejects_without_consuming_daily_quota(self):
         api.AI_SLOT.acquire()

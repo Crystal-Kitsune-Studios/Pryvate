@@ -92,6 +92,24 @@ with TunnelMux(socket.socket(fileno=3)) as mux, RunningServer(LoopbackBridge(('1
     with socket.create_connection(bridge.server_address, timeout=5) as s:
         s.sendall(b'CONNECT 169.254.169.254:443 HTTP/1.1\\r\\n\\r\\n')
         assert not s.recv(256)
+from playwright.sync_api import sync_playwright
+import spokeo_container
+with sync_playwright() as playwright:
+    browser = playwright.chromium.launch(headless=True, chromium_sandbox=True)
+    try:
+        context = browser.new_context(service_workers='block', viewport={'width': 1024, 'height': 768})
+        page = context.new_page()
+        context.route('**/*', lambda route: route.fulfill(status=403, body='Synthetic access denied'))
+        seen = []
+        def takeover(page, reason):
+            seen.append((reason, page.locator('body').inner_text()))
+            return False
+        outcome = spokeo_container.run(page, 'https://www.spokeo.com/Example/City/CA/p12345678',
+                                       'person@example.test', takeover=takeover)
+        assert outcome == 'failed' and seen == [('blocked', 'Synthetic access denied')]
+        context.close()
+    finally:
+        browser.close()
 '''
             command = ['podman', 'run', '--rm', '--pull=never', '--init', '--network=none',
                        '--userns=keep-id:uid=1000,gid=1000',
@@ -107,7 +125,7 @@ with TunnelMux(socket.socket(fileno=3)) as mux, RunningServer(LoopbackBridge(('1
                     process = subprocess.Popen([sys.executable, launcher, str(child.fileno()), *command],
                                                pass_fds=(child.fileno(),))
                     child.close()
-                    self.assertEqual(process.wait(timeout=30), 0)
+                    self.assertEqual(process.wait(timeout=60), 0)
             finally:
                 child.close()
 

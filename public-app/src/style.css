@@ -9,6 +9,7 @@
 html { scroll-behavior: smooth; }
 body { margin: 0; background: radial-gradient(ellipse at 85% 4%, #2a1e36 0, transparent 38rem), radial-gradient(ellipse at 8% 45%, #17152a 0, transparent 36rem), #0c0b16; }
 [hidden] { display: none !important; }
+#private-takeover-image { display: block; max-width: 100%; height: auto; }
 a { color: #f7b19e; }
 a:focus-visible, button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible, summary:focus-visible {
   outline: 2px solid #f9b4a2;

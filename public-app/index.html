@@ -150,6 +150,16 @@
         <p id="private-browser-status" role="status"></p>
         <button type="button" class="secondary" id="private-browser-refresh">Refresh requests</button>
         <ul id="private-browser-list"></ul>
+        <div id="private-takeover" hidden>
+          <h3>Help Pip in the browser</h3>
+          <p>Click the image to interact. Images refresh slowly. Do not enter passwords, verification codes or identity documents. If access is blocked, this view cannot override the site's decision.</p>
+          <p id="private-takeover-status" role="status"></p>
+          <img id="private-takeover-image" alt="Private browser view; click to interact" width="1024" height="768">
+          <div class="actions"><button type="button" class="secondary" id="private-takeover-refresh">Refresh view</button><button type="button" class="secondary" id="private-takeover-up">Scroll up</button><button type="button" class="secondary" id="private-takeover-down">Scroll down</button><button type="button" class="secondary" id="private-takeover-tab">Tab</button><button type="button" class="secondary" id="private-takeover-backspace">Backspace</button><button type="button" class="secondary" id="private-takeover-enter">Enter</button></div>
+          <label>Challenge text <input id="private-takeover-text" maxlength="128" autocomplete="off"></label>
+          <button type="button" class="secondary" id="private-takeover-type">Type text</button>
+          <div class="actions"><button type="button" id="private-takeover-continue">Done</button><button type="button" class="secondary" id="private-takeover-cancel">Cancel request</button><button type="button" class="secondary" id="private-takeover-close">Close view</button></div>
+        </div>
         <div id="private-browser-review" hidden>
           <h3>Review the exact request</h3><pre id="private-browser-preview"></pre>
           <p>Approval permits Pip to send these details to Spokeo. Submission is not proof of removal.</p>

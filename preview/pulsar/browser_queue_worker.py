@@ -3,7 +3,9 @@
 import http.client
 import json
 import os
+import socket
 import ssl
+import stat
 import sys
 import time
 from pathlib import Path
@@ -13,7 +15,33 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import browser_prototype as prototype
 
 
-def api_connection(origin, timeout):
+class UnixAPIConnection(http.client.HTTPConnection):
+    def __init__(self, path, timeout):
+        super().__init__('localhost', timeout=timeout)
+        self.path = path
+
+    def connect(self):
+        directory = os.lstat(os.path.dirname(self.path))
+        endpoint = os.lstat(self.path)
+        if (not stat.S_ISDIR(directory.st_mode) or directory.st_uid != os.getuid()
+                or directory.st_mode & 0o077 or not stat.S_ISSOCK(endpoint.st_mode)
+                or endpoint.st_uid != os.getuid() or endpoint.st_mode & 0o077):
+            raise ValueError('Private API socket and directory must be owned and private.')
+        self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        try:
+            self.sock.settimeout(self.timeout)
+            self.sock.connect(self.path)
+        except BaseException:
+            self.sock.close()
+            self.sock = None
+            raise
+
+
+def api_connection(origin, timeout, socket_path=None):
+    if socket_path is not None:
+        if not os.path.isabs(socket_path) or '\0' in socket_path:
+            raise ValueError('Private API socket path must be absolute.')
+        return UnixAPIConnection(socket_path, timeout)
     parsed = urlsplit(origin)
     if (parsed.scheme != 'https' or not parsed.hostname or parsed.username or parsed.password
             or parsed.path not in ('', '/') or parsed.query or parsed.fragment):
@@ -22,8 +50,8 @@ def api_connection(origin, timeout):
                                        context=ssl.create_default_context())
 
 
-def api_post(origin, token, path, data, timeout=15):
-    conn = api_connection(origin, timeout)
+def api_post(origin, token, path, data, timeout=15, socket_path=None):
+    conn = api_connection(origin, timeout, socket_path=socket_path)
     try:
         conn.request('POST', path, json.dumps(data).encode(),
                      {'Authorization': 'Bearer ' + token, 'Content-Type': 'application/json'})

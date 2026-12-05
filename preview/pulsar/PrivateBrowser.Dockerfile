@@ -1,4 +1,4 @@
-FROM mcr.microsoft.com/playwright/python:v1.65.3-noble
+FROM mcr.microsoft.com/playwright/python@sha256:bdd953ace6470259804a5bfdb41b94dd6d3dbae95eb7652194918717d6d23b86
 
 WORKDIR /app
 COPY requirements-browser.txt /app/requirements-browser.txt

@@ -1,16 +1,65 @@
+import base64
+import http.server
 import json
 import os
+import socketserver
 import sys
 import tempfile
+import threading
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch, MagicMock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'pulsar'))
 import private_browser_worker
+import browser_queue_worker
 
 IMAGE = 'sha256:' + 'a' * 64
 DETAILS = {'listing': 'https://www.spokeo.com/Example/City/CA/p12345678', 'email': 'person@example.test'}
+
+
+class UnixTransportTests(unittest.TestCase):
+    def test_api_post_uses_private_socket_and_rejects_open_permissions(self):
+        requests = []
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_POST(self):
+                requests.append((self.path, self.headers['Authorization'],
+                                 json.loads(self.rfile.read(int(self.headers['Content-Length'])))))
+                body = b'{"job":null}'
+                self.send_response(200)
+                self.send_header('Content-Length', str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *_args):
+                pass
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = os.path.join(directory, 'api.sock')
+            with socketserver.UnixStreamServer(path, Handler) as server:
+                os.chmod(path, 0o600)
+                thread = threading.Thread(target=server.serve_forever)
+                thread.start()
+                try:
+                    self.assertEqual(browser_queue_worker.api_post('', 'test-token', '/api/private-worker/claim',
+                                                                    {}, socket_path=path), {'job': None})
+                    self.assertEqual(requests, [('/api/private-worker/claim', 'Bearer test-token', {})])
+                    os.chmod(path, 0o666)
+                    with self.assertRaises(ValueError):
+                        browser_queue_worker.api_post('', 'test-token', '/api/private-worker/claim',
+                                                      {}, socket_path=path)
+                    os.chmod(path, 0o600)
+                    os.chmod(directory, 0o755)
+                    with self.assertRaises(ValueError):
+                        browser_queue_worker.api_post('', 'test-token', '/api/private-worker/claim',
+                                                      {}, socket_path=path)
+                finally:
+                    server.shutdown()
+                    thread.join()
+        with self.assertRaises(ValueError):
+            browser_queue_worker.api_connection('', 5, socket_path='relative.sock')
 
 
 class ContainerWorkerTests(unittest.TestCase):
@@ -35,6 +84,12 @@ with open(os.environ['TEST_ARGUMENTS'], 'a') as f:
 if sys.argv[1] == 'rm':
     sys.exit(0)
 payload = json.loads(sys.stdin.readline())
+if os.environ.get('TEST_TAKEOVER'):
+    print(json.dumps({'type': 'takeover', 'reason': 'blocked',
+                      'image': base64.b64encode(b'\\xff\\xd8\\xfffixture').decode()}), flush=True)
+    action = json.loads(sys.stdin.readline())
+    print(json.dumps({'outcome': 'failed' if action == {'type': 'cancel'} else 'uncertain'}))
+    sys.exit(0)
 if os.environ.get('TEST_CHALLENGE'):
     print(json.dumps({'type': 'challenge', 'count': 9,
                       'image': base64.b64encode(b'\\x89PNG\\r\\n\\x1a\\nfixture').decode()}), flush=True)
@@ -105,6 +160,43 @@ print(json.dumps({'outcome': os.environ.get('TEST_OUTCOME', 'awaiting_email')}))
             outcome = private_browser_worker.run_container(str(self.runtime), IMAGE, DETAILS,
                                                            str(self.profile), solver=lambda image, count: [99])
         self.assertEqual(outcome, 'challenge_required')
+
+    def test_takeover_is_exchanged_with_container_without_logging_frame(self):
+        seen = []
+        def takeover(image, reason, deadline):
+            seen.append((image, reason))
+            return {'type': 'cancel'}
+        with patch.dict(os.environ, {'TEST_ARGUMENTS': str(self.log), 'TEST_TAKEOVER': '1'}):
+            outcome = private_browser_worker.run_container(str(self.runtime), IMAGE, DETAILS,
+                                                           str(self.profile), takeover=takeover)
+        self.assertEqual(outcome, 'failed')
+        self.assertEqual(seen, [(base64.b64encode(b'\xff\xd8\xfffixture').decode(), 'blocked')])
+
+    def test_worker_relays_takeover_under_claimed_job_lease(self):
+        requests = []
+        job = {'id': 'a' * 32, 'lease': 'b' * 64, **DETAILS}
+        def post(_origin, _token, path, body, timeout=15):
+            requests.append((path, body))
+            if path == '/api/private-worker/claim':
+                if len([item for item in requests if item[0] == path]) > 1:
+                    raise KeyboardInterrupt()
+                return {'job': job}
+            if path.endswith('takeover-frame'):
+                return {'session': 'session', 'sequence': 1}
+            if path.endswith('takeover-wait'):
+                return {'action': {'type': 'cancel'}}
+            return {'ok': True}
+        def run(_runtime, _image, _details, _profile, **kwargs):
+            action = kwargs['takeover']('image', 'blocked', time.monotonic() + 60)
+            self.assertEqual(action, {'type': 'cancel'})
+            return 'failed'
+        with patch.object(private_browser_worker, 'api_post', side_effect=post), \
+                patch.object(private_browser_worker, 'run_container', side_effect=run):
+            private_browser_worker.work_loop('https://example.test', 'token', 'podman',
+                                             IMAGE, str(self.profile), None, 120, True)
+        frame = next(body for path, body in requests if path.endswith('takeover-frame'))
+        self.assertEqual((frame['id'], frame['lease'], frame['reason']), (job['id'], job['lease'], 'blocked'))
+        self.assertEqual(next(body for path, body in requests if path.endswith('/finish'))['outcome'], 'failed')
 
     def test_local_vision_requires_bounded_json_tile_list(self):
         response = MagicMock(status=200)

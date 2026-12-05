@@ -22,11 +22,13 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'preview'))
 import pipbot
 import server as preview
 from browser_jobs import BrowserJobs
+from private_browser_takeover import Takeovers
 
 MAX_BODY = 32000
 MAX_AUTH_RESPONSE = 65536
 SLOTS = threading.BoundedSemaphore(4)
 AI_SLOT = threading.BoundedSemaphore(1)
+TAKEOVER_SLOTS = threading.BoundedSemaphore(20)
 DAILY_USER_LIMIT = 20
 DAILY_TOTAL_LIMIT = 100
 JOB_TTL = 300
@@ -321,6 +323,7 @@ class PublicServer(ThreadingHTTPServer):
             if not isinstance(user_id, str) or str(uuid.UUID(user_id)) != user_id:
                 raise ValueError('PIP_BROWSER_TEST_USERS contains an invalid account ID.')
         self.private_browser_jobs = private_browser_jobs
+        self.private_takeovers = None
         self.private_worker_token = private_worker_token
         self.private_browser_users = frozenset(private_browser_users)
         if (private_browser_jobs is None) != (private_worker_token is None):
@@ -335,14 +338,16 @@ class PublicServer(ThreadingHTTPServer):
         self.rate_lock = threading.Lock()
         self.rate = {}
 
-    def allow(self, user):
+    def allow(self, user, takeover=False):
         now = time.monotonic()
+        key = (user, 'takeover' if takeover else 'general')
+        limit = 60 if takeover else 10
         with self.rate_lock:
             self.rate = {k: v for k, v in self.rate.items() if now - v[0] < 60}
-            start, count = self.rate.get(user, (now, 0))
-            if count >= 10 or (user not in self.rate and len(self.rate) >= 10000):
+            start, count = self.rate.get(key, (now, 0))
+            if count >= limit or (key not in self.rate and len(self.rate) >= 10000):
                 return False
-            self.rate[user] = (start, count + 1)
+            self.rate[key] = (start, count + 1)
             return True
 
 
@@ -357,7 +362,8 @@ class Handler(preview.Handler):
             return self.send_json(415, {'error': 'JSON required.'})
         try:
             length = int(self.headers.get('Content-Length', '-1'))
-            if length < 0 or length > 1024:
+            limit = 500000 if self.path == '/api/private-worker/takeover-frame' else 1024
+            if length < 0 or length > limit:
                 return self.send_json(413, {'error': 'Input is too large.'})
             data = json.loads(self.rfile.read(length).decode('utf-8'))
             if not isinstance(data, dict):
@@ -366,11 +372,38 @@ class Handler(preview.Handler):
                 if data:
                     raise ValueError()
                 return self.send_json(200, {'job': self.server.private_browser_jobs.claim()})
+            if self.path in ('/api/private-worker/takeover-frame', '/api/private-worker/takeover-wait'):
+                takeovers = self.server.private_takeovers
+                if not takeovers:
+                    return self.send_json(404, {'error': 'Takeover is not enabled.'})
+                job_id, lease = data.get('id'), data.get('lease')
+                owner = self.server.private_browser_jobs.lease_owner(job_id, lease)
+                if not owner:
+                    return self.send_json(409, {'error': 'Job is no longer running.'})
+                if self.path.endswith('/takeover-frame'):
+                    if set(data) != {'id', 'lease', 'image', 'reason'}:
+                        raise ValueError()
+                    result = takeovers.publish(job_id, owner, data['image'], data['reason'])
+                    if result is None:
+                        return self.send_json(409, {'error': 'Takeover is unavailable.'})
+                    return self.send_json(200, {'session': result[0], 'sequence': result[1]})
+                if (set(data) != {'id', 'lease', 'session', 'sequence'}
+                        or not isinstance(data['session'], str) or type(data['sequence']) is not int):
+                    raise ValueError()
+                if not TAKEOVER_SLOTS.acquire(blocking=False):
+                    return self.send_json(429, {'error': 'Takeover service is busy.'})
+                try:
+                    action = takeovers.wait(job_id, data['session'], data['sequence'])
+                finally:
+                    TAKEOVER_SLOTS.release()
+                return self.send_json(200, {'action': action})
             if (set(data) != {'id', 'lease', 'outcome'}
                     or not isinstance(data['id'], str) or not re.fullmatch(r'[0-9a-f]{32}', data['id'])):
                 raise ValueError()
             if not self.server.private_browser_jobs.finish(data['id'], data['lease'], data['outcome']):
                 return self.send_json(409, {'error': 'Job is no longer running.'})
+            if self.server.private_takeovers:
+                self.server.private_takeovers.close(data['id'])
             return self.send_json(200, {'ok': True})
         except (ValueError, UnicodeError, OSError):
             return self.send_json(400, {'error': 'Invalid input.'})
@@ -488,7 +521,8 @@ class Handler(preview.Handler):
 
     def do_POST(self):
         self.connection.settimeout(10)
-        if self.path in ('/api/private-worker/claim', '/api/private-worker/finish'):
+        if self.path in ('/api/private-worker/claim', '/api/private-worker/finish',
+                         '/api/private-worker/takeover-frame', '/api/private-worker/takeover-wait'):
             return self.private_worker_post()
         worker_paths = ('/api/worker/claim', '/api/worker/await-review',
                         '/api/worker/decision', '/api/worker/finish')
@@ -532,7 +566,8 @@ class Handler(preview.Handler):
         browser_paths = ('/api/browser-jobs/create', '/api/browser-jobs/list', '/api/browser-jobs/review',
                          '/api/browser-jobs/dismiss')
         private_browser_paths = ('/api/private-browser/create', '/api/private-browser/list', '/api/private-browser/preview',
-                                 '/api/private-browser/review', '/api/private-browser/status')
+                                 '/api/private-browser/review', '/api/private-browser/status',
+                                 '/api/private-browser/takeover')
         if self.path not in ('/api/search', '/api/email', '/api/ask', '/api/job', '/api/features') + mail_paths + shared_paths + browser_paths + private_browser_paths:
             return self.send_json(404, {'error': 'Not found.'})
         if self.headers.get('Origin') != self.server.origin:
@@ -570,7 +605,11 @@ class Handler(preview.Handler):
                 if job['state'] == 'pending':
                     return self.send_json(202, {'pending': True})
                 return self.send_json(*job['result'])
-            if not self.server.allow(user):
+            takeover_rate = (self.path == '/api/private-browser/takeover'
+                             and self.server.private_takeovers is not None
+                             and self.server.private_browser_jobs is not None
+                             and user in self.server.private_browser_users)
+            if not self.server.allow(user, takeover=takeover_rate):
                 return self.send_json(429, {'error': 'Too many requests; please wait a minute.'})
             if self.path in private_browser_paths:
                 jobs = self.server.private_browser_jobs
@@ -602,6 +641,21 @@ class Handler(preview.Handler):
                         if not jobs.review(user, job_id, data['revision'], data['approve']):
                             return self.send_json(409, {'error': 'Review expired or is unavailable.'})
                         return self.send_json(200, {'state': 'ready' if data['approve'] else 'rejected'})
+                    if self.path == '/api/private-browser/takeover':
+                        takeovers = self.server.private_takeovers
+                        status = jobs.status(user, job_id)
+                        if not takeovers or not status or status['state'] != 'running':
+                            return self.send_json(404, {'error': 'Takeover is unavailable.'})
+                        if set(data) == {'id'}:
+                            result = takeovers.view(job_id, user)
+                            if result is None:
+                                return self.send_json(404, {'error': 'Takeover is unavailable.'})
+                            return self.send_json(200, result)
+                        if set(data) != {'id', 'session', 'sequence', 'action'}:
+                            raise ValueError()
+                        if not takeovers.act(job_id, user, data['session'], data['sequence'], data['action']):
+                            return self.send_json(409, {'error': 'Takeover view has changed or expired.'})
+                        return self.send_json(200, {'ok': True})
                     if set(data) != {'id'}:
                         raise ValueError()
                     result = jobs.preview(user, job_id) if self.path.endswith('/preview') else jobs.status(user, job_id)
@@ -661,6 +715,8 @@ class Handler(preview.Handler):
                     'connected_mail': bool(self.server.mail and user in self.server.mail.allowed_users),
                     'browser_queue': bool(self.server.browser_jobs and user in self.server.browser_users),
                     'private_browser': bool(self.server.private_browser_jobs and user in self.server.private_browser_users),
+                    'private_takeover': bool(self.server.private_takeovers and self.server.private_browser_jobs
+                                             and user in self.server.private_browser_users),
                 })
             if self.path in shared_paths:
                 shared = self.server.shared
@@ -983,6 +1039,10 @@ def main():
                        admin=admin, followups=followups, browser_jobs=browser_jobs, worker_token=worker_token,
                        browser_users=browser_users, private_browser_jobs=private_jobs,
                        private_worker_token=private_token, private_browser_users=private_users)
+    if os.environ.get('PIP_PRIVATE_BROWSER_TAKEOVER') == '1':
+        if not private_jobs:
+            raise ValueError('Browser takeover requires private browser jobs.')
+        app.private_takeovers = Takeovers()
     monitor_dsn_path = os.environ.get('PRYVATE_MONITOR_DSN_FILE')
     ownership = None
     if monitor_dsn_path:

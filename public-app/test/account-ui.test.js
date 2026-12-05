@@ -442,6 +442,95 @@ test('private Spokeo requests require review and clear private details on sign-o
   assert.equal(ui.get('private-browser-preview').textContent, '');
 });
 
+test('browser assistance is owner-session gated and clears the view on sign-out', async () => {
+  const requests = [];
+  const frame = { id: 'session', sequence: 1, image: '/9j/', reason: 'challenge' };
+  const ui = setup('', [], {
+    featureFetch: true, setTimeout: (fn, delay) => delay ? 1 : fn(),
+    fetch(path, request) {
+      requests.push([path, JSON.parse(request.body)]);
+      const result = path === '/api/features' ? { private_browser: true, private_takeover: true }
+        : path === '/api/private-browser/list' ? { jobs: [{ id: 'job', state: 'running' }] }
+          : path === '/api/private-browser/takeover' ? frame : {};
+      return Promise.resolve({ ok: true, headers: { get: () => 'application/json' },
+        async json() { return result; } });
+    }
+  });
+  await ui.authChange('SIGNED_IN', { user: { id: 'owner' } });
+  await new Promise(resolve => setImmediate(resolve));
+  const row = ui.get('private-browser-list').children[0];
+  await row.children[0].handlers.click();
+  assert.equal(ui.get('private-takeover').hidden, false);
+  assert.equal(ui.get('private-takeover-image').src, 'data:image/jpeg;base64,/9j/');
+  await ui.get('private-takeover-cancel').handlers.click();
+  assert.deepEqual(requests.find(([path, body]) => path === '/api/private-browser/takeover' && body.action)[1],
+    { id: 'job', session: 'session', sequence: 1, action: { type: 'cancel' } });
+  assert.equal(ui.get('private-takeover').hidden, true);
+  await ui.authChange('SIGNED_OUT', null);
+  assert.equal(ui.get('private-takeover-text').value, '');
+});
+
+test('browser assistance waits for a new frame before accepting another action', async () => {
+  const timers = [], requests = [];
+  let sequence = 1;
+  const ui = setup('', [], {
+    featureFetch: true, setTimeout: (fn, delay) => { if (delay) timers.push({ fn, delay }); else fn(); },
+    fetch(path, request) {
+      const body = JSON.parse(request.body);
+      requests.push([path, body]);
+      const result = path === '/api/features' ? { private_browser: true, private_takeover: true }
+        : path === '/api/private-browser/list' ? { jobs: [{ id: 'job', state: 'running' }] }
+          : path === '/api/private-browser/takeover'
+            ? { id: 'session', sequence, image: '/9j/', reason: 'challenge' } : {};
+      return Promise.resolve({ ok: true, headers: { get: () => 'application/json' },
+        async json() { return result; } });
+    }
+  });
+  await ui.authChange('SIGNED_IN', { user: { id: 'owner' } });
+  await ui.get('private-browser-list').children[0].children[0].handlers.click();
+  await ui.get('private-takeover-refresh').handlers.click();
+  const poll = timers.filter(timer => timer.delay === 2000).at(-1);
+  assert.ok(poll);
+  await poll.fn();
+  await ui.get('private-takeover-refresh').handlers.click();
+  assert.equal(requests.filter(([path, body]) => path.endsWith('/takeover') && body.action).length, 1);
+  sequence = 2;
+  await timers.filter(timer => timer.delay === 2000).at(-1).fn();
+  await ui.get('private-takeover-refresh').handlers.click();
+  assert.equal(requests.filter(([path, body]) => path.endsWith('/takeover') && body.action).length, 2);
+});
+
+for (const json of [true, false]) {
+  test(`browser assistance backs off on ${json ? 'API' : 'edge'} rate limits`, async () => {
+    const timers = [], requests = [];
+    const ui = setup('', [], {
+      featureFetch: true, setTimeout: (fn, delay) => { if (delay) timers.push({ fn, delay }); else fn(); },
+      fetch(path, request) {
+        const body = JSON.parse(request.body);
+        requests.push([path, body]);
+        if (path.endsWith('/takeover') && body.action) {
+          return Promise.resolve({ ok: false, status: 429,
+            headers: { get: () => json ? 'application/json' : 'text/html' },
+            async json() { return { error: 'Too many requests' }; } });
+        }
+        const result = path === '/api/features' ? { private_browser: true, private_takeover: true }
+          : path === '/api/private-browser/list' ? { jobs: [{ id: 'job', state: 'running' }] }
+            : { id: 'session', sequence: 1, image: '/9j/', reason: 'challenge' };
+        return Promise.resolve({ ok: true, headers: { get: () => 'application/json' },
+          async json() { return result; } });
+      }
+    });
+    await ui.authChange('SIGNED_IN', { user: { id: 'owner' } });
+    await ui.get('private-browser-list').children[0].children[0].handlers.click();
+    const before = timers.length;
+    await ui.get('private-takeover-refresh').handlers.click();
+    assert.equal(timers.slice(before).at(-1).delay, 15000);
+    assert.match(ui.get('private-takeover-status').textContent, /Waiting before checking/);
+    await ui.get('private-takeover-refresh').handlers.click();
+    assert.equal(requests.filter(([path, body]) => path.endsWith('/takeover') && body.action).length, 1);
+  });
+}
+
 test('mock browser queue is capability-gated and submits an owner review decision', async () => {
   const requests = [];
   let jobs = [{ id: 'a'.repeat(32), state: 'awaiting_review', outcome: null, created_at: 1 }];

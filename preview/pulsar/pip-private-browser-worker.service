@@ -1,0 +1,17 @@
+[Unit]
+Description=Pryvate private browser test worker
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/pip-worker
+EnvironmentFile=%h/.config/pip-worker/private-worker.env
+ExecStart=%h/pip-worker/venv/bin/python %h/pip-worker/preview/pulsar/private_browser_worker.py
+Restart=on-failure
+RestartSec=10
+UMask=0077
+Nice=10
+
+[Install]
+WantedBy=default.target

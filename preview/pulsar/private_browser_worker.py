@@ -15,6 +15,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from functools import partial
 from pathlib import Path
 
 from browser_queue_worker import api_connection, api_post
@@ -85,7 +86,7 @@ def local_vision_answer(image, count, model, port, timeout=240):
         conn.close()
 
 
-def run_container(runtime, image, details, seccomp_profile, timeout=120, solver=None):
+def run_container(runtime, image, details, seccomp_profile, timeout=120, solver=None, takeover=None):
     if not re.fullmatch(r'sha256:[0-9a-f]{64}', image):
         raise ValueError('The browser image must be specified by immutable image ID.')
     if set(details) != {'listing', 'email'} or not all(isinstance(v, str) for v in details.values()):
@@ -93,14 +94,15 @@ def run_container(runtime, image, details, seccomp_profile, timeout=120, solver=
     parent, child = socket.socketpair()
     try:
         with TunnelMux(parent, handle_connect):
-            return _run_container(runtime, image, details, seccomp_profile, child, timeout, solver)
+            return _run_container(runtime, image, details, seccomp_profile, child, timeout, solver, takeover)
     finally:
         child.close()
 
 
-def _run_container(runtime, image, details, seccomp_profile, proxy_socket, timeout, solver):
+def _run_container(runtime, image, details, seccomp_profile, proxy_socket, timeout, solver, takeover):
     payload = json.dumps({**details, 'solve_challenge': solver is not None,
-                          'timeout_seconds': max(20, min(600, int(timeout) - 10))},
+                          'timeout_seconds': max(20, min(600, int(timeout) - 10)),
+                          'takeover': takeover is not None},
                          ensure_ascii=False, separators=(',', ':')).encode() + b'\n'
     if len(payload) > 8192:
         raise ValueError('Browser job is too large.')
@@ -190,6 +192,16 @@ def _run_container(runtime, image, details, seccomp_profile, proxy_socket, timeo
                                         tiles = []
                                     payload = json.dumps({'tiles': tiles}, separators=(',', ':')).encode() + b'\n'
                                     selector.register(process.stdin, selectors.EVENT_WRITE)
+                                elif (isinstance(message, dict) and set(message) == {'type', 'image', 'reason'}
+                                      and message['type'] == 'takeover' and takeover is not None
+                                      and message['reason'] in ('blocked', 'challenge')):
+                                    if payload or result is not None:
+                                        raise ValueError('Unexpected takeover.')
+                                    action = takeover(message['image'], message['reason'], deadline)
+                                    payload = json.dumps(action, ensure_ascii=False, separators=(',', ':')).encode() + b'\n'
+                                    if len(payload) > 1024:
+                                        raise ValueError('Invalid takeover action.')
+                                    selector.register(process.stdin, selectors.EVENT_WRITE)
                                 elif (isinstance(message, dict) and set(message) == {'outcome'}
                                       and isinstance(message['outcome'], str)
                                       and message['outcome'] in OUTCOMES and result is None):
@@ -200,7 +212,7 @@ def _run_container(runtime, image, details, seccomp_profile, proxy_socket, timeo
         if process.wait(timeout=remaining) != 0:
             return 'uncertain'
         return result if result is not None else 'uncertain'
-    except (TimeoutError, subprocess.TimeoutExpired, ValueError, UnicodeError, OSError):
+    except (TimeoutError, subprocess.TimeoutExpired, ValueError, UnicodeError, OSError, RuntimeError, KeyError, TypeError):
         interrupted = True
         return 'uncertain'
     finally:
@@ -231,6 +243,7 @@ def main():
 
     signal.signal(signal.SIGTERM, stop_worker)
     origin = os.environ.get('PIP_API_ORIGIN', '')
+    socket_path = os.environ.get('PIP_PRIVATE_BROWSER_SOCKET')
     token_file = os.environ.get('PIP_PRIVATE_BROWSER_WORKER_TOKEN_FILE', '')
     image = os.environ.get('PIP_PRIVATE_BROWSER_IMAGE_ID', '')
     runtime = os.environ.get('PIP_PRIVATE_BROWSER_RUNTIME', 'podman')
@@ -238,6 +251,7 @@ def main():
     vision_model = os.environ.get('PIP_PRIVATE_BROWSER_VISION_MODEL', '')
     vision_port = os.environ.get('PIP_PRIVATE_BROWSER_VISION_PORT', '11434')
     vision_timeout = os.environ.get('PIP_PRIVATE_BROWSER_VISION_TIMEOUT', '240')
+    takeover_enabled = os.environ.get('PIP_PRIVATE_BROWSER_TAKEOVER') == '1'
     if not token_file:
         raise ValueError('Private worker token file is required.')
     fd = os.open(token_file, os.O_RDONLY | os.O_NOFOLLOW)
@@ -266,18 +280,22 @@ def main():
     solver = ((lambda image, count: local_vision_answer(image, count, vision_model, int(vision_port),
                                                         int(vision_timeout)))
               if vision_model else None)
-    job_timeout = 2 * int(vision_timeout) + 90 if solver else 120
-    api_connection(origin, 5).close()
+    job_timeout = (2 * int(vision_timeout) + 90 if solver else 120)
+    if takeover_enabled:
+        job_timeout = min(600, job_timeout + 300)
+    api_connection(origin, 5, socket_path=socket_path).close()
+    post = partial(api_post, socket_path=socket_path) if socket_path else api_post
     with tempfile.TemporaryDirectory(prefix='pryvate-seccomp-') as directory:
         profile = str(Path(directory) / 'chromium.json')
         chromium_seccomp_profile(seccomp_baseline, profile)
-        work_loop(origin, token, runtime, image, profile, solver, job_timeout)
+        work_loop(origin, token, runtime, image, profile, solver, job_timeout, takeover_enabled, post)
 
 
-def work_loop(origin, token, runtime, image, profile, solver, job_timeout):
+def work_loop(origin, token, runtime, image, profile, solver, job_timeout, takeover_enabled=False, post=None):
+    post = post or api_post
     while True:
         try:
-            job = api_post(origin, token, '/api/private-worker/claim', {}).get('job')
+            job = post(origin, token, '/api/private-worker/claim', {}).get('job')
             if job is None:
                 time.sleep(5)
                 continue
@@ -285,10 +303,22 @@ def work_loop(origin, token, runtime, image, profile, solver, job_timeout):
                     or not isinstance(job['id'], str) or not re.fullmatch(r'[0-9a-f]{32}', job['id'])
                     or not isinstance(job['lease'], str) or not re.fullmatch(r'[0-9a-f]{64}', job['lease'])):
                 raise ValueError('Queue returned an invalid job.')
+            def takeover(image_data, reason, deadline):
+                frame = post(origin, token, '/api/private-worker/takeover-frame',
+                             {'id': job['id'], 'lease': job['lease'], 'image': image_data, 'reason': reason})
+                while time.monotonic() < deadline - 25:
+                    result = post(origin, token, '/api/private-worker/takeover-wait',
+                                  {'id': job['id'], 'lease': job['lease'],
+                                   'session': frame['session'], 'sequence': frame['sequence']}, timeout=25)
+                    if result.get('action') is not None:
+                        return result['action']
+                return {'type': 'cancel'}
+
             outcome = run_container(runtime, image, {'listing': job['listing'], 'email': job['email']},
-                                    profile, timeout=job_timeout, solver=solver)
-            api_post(origin, token, '/api/private-worker/finish',
-                     {'id': job['id'], 'lease': job['lease'], 'outcome': outcome})
+                                    profile, timeout=job_timeout, solver=solver,
+                                    takeover=takeover if takeover_enabled else None)
+            post(origin, token, '/api/private-worker/finish',
+                 {'id': job['id'], 'lease': job['lease'], 'outcome': outcome})
         except KeyboardInterrupt:
             return
         except (ValueError, RuntimeError, OSError):

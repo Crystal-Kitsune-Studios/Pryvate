@@ -1,0 +1,14 @@
+[Unit]
+Description=Pryvate private browser API SSH tunnel
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/ssh -F /dev/null -N -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o HostKeyAlgorithms=ssh-ed25519 -o UserKnownHostsFile=%h/.config/pip-worker/tunnel/quasar-known-hosts -o GlobalKnownHostsFile=/dev/null -o UpdateHostKeys=no -o ExitOnForwardFailure=yes -o StreamLocalBindUnlink=yes -o StreamLocalBindMask=0177 -o ServerAliveInterval=30 -o ServerAliveCountMax=3 -i %h/.config/pip-worker/tunnel/quasar-key -L %h/.config/pip-worker/tunnel/api.sock:127.0.0.1:8766 celestialpawz@quasar
+Restart=on-failure
+RestartSec=10
+UMask=0077
+
+[Install]
+WantedBy=default.target
