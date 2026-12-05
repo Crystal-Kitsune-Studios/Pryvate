@@ -295,7 +295,7 @@ podman build -f preview/pulsar/PrivateBrowser.Dockerfile -t localhost/pryvate-pr
 podman image inspect localhost/pryvate-private-browser:test --format '{{.Id}}'
 ```
 
-The base image is pinned to the tested x86-64 digest. Builds without a cached base or dependencies
+The base image digest was tested on Pulsar's arm64 host. Builds without a cached base or dependencies
 need network access. Copy `preview/pulsar/private-worker.env.example` to
 `~/.config/pip-worker/private-worker.env` with mode 0600; replace the placeholders with the trusted
 HTTPS origin, immutable image ID and absolute path to the same worker token in a private file on
