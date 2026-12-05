@@ -199,6 +199,13 @@ class EndpointTests(unittest.TestCase):
         self.assertEqual(self.post('/api/shared/list', {}, token='other')[1]['requests'], [])
         self.assertEqual(self.post('/api/shared/send', {'id': request_id})[0], 400)
         self.assertEqual(sent, [])
+        with patch('shared_service.privacy_routing.route', return_value={'route': 'CA_DELETE_ACT'}):
+            self.assertEqual(self.post('/api/shared/send', {'id': request_id, 'confirm': True})[0], 409)
+        old_draft = dict(requests.preview(USER, request_id))
+        old_draft.pop('legal_routing')
+        with patch.object(requests, 'preview', return_value=old_draft):
+            self.assertEqual(self.post('/api/shared/send', {'id': request_id, 'confirm': True})[0], 409)
+        self.assertEqual(sent, [])
         with patch.object(api, 'mark_checklist_submitted', return_value=True) as update_checklist:
             status, result = self.post('/api/shared/send', {'id': request_id, 'confirm': True})
         self.assertEqual(status, 200)

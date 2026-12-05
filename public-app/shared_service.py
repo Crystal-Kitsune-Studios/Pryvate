@@ -64,6 +64,7 @@ class SharedService:
                         raise SharedRequestError('The request draft could not be prepared safely.')
                     draft['body'] = (f"{body}\n\nThe person I represent resides in California. Regarding the "
                                      f"{legal['law']}: {legal['request']} {legal['deadline']}{marker}{closing}")
+                    draft['legal_routing'] = legal
                 draft['listing'] = metadata['listing']
                 draft['routing_state'] = data['state']
                 request_id = self.requests.prepare(user, entry_id, broker, draft, consent=True)
@@ -89,7 +90,17 @@ class SharedService:
     def send_initial(self, user, request_id, confirmed, now):
         if confirmed is not True:
             raise ValueError('Review and confirm the request before sending.')
-        self.requests.send_initial(user, request_id, guard=self.guard, send=self.send, now=now)
+        with self.requests.lock:
+            draft = self.requests.preview(user, request_id)
+            legal = draft.get('legal_routing')
+            if not legal and 'The person I represent resides in California. Regarding the California Consumer Privacy Act' in draft['body']:
+                raise SharedRequestError('The legal reference cannot be verified. Do not send this draft; contact privacy@pryvate.me.')
+            if legal:
+                request = self.requests.get(user, request_id)
+                routing = privacy_routing.route(draft.get('routing_state'), request['broker'])
+                if routing.get('legal_email') != legal:
+                    raise SharedRequestError('The legal reference changed or expired. Do not send this draft; contact privacy@pryvate.me.')
+            self.requests.send_initial(user, request_id, guard=self.guard, send=self.send, now=now)
 
     def replies(self, user, request_id):
         if not callable(self.fetch_replies):

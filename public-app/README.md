@@ -27,6 +27,8 @@ to the reviewed draft; exceptions and verification still apply. Other combinatio
 a right or deadline. For other states it directs the user to the broker's official suppression process
 rather than preparing an email. Expired reference data does not produce legal wording. Full
 state-specific legal-email routing and broker applicability still need verification and review.
+If the legal reference expires or changes after a draft is prepared, sending that draft is blocked;
+the user must contact the privacy team rather than send wording that has not been re-reviewed.
 For a checklist entry named Spokeo with a supported HTTPS profile URL, the dashboard provides a
 review and manual handoff: the user checks the listing and confirms authorization before opening
 Spokeo's official form. The user enters the displayed profile URL and an accessible email address,
