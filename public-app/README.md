@@ -3,14 +3,29 @@
 This is a separate account app, not the single-user preview. Review the privacy notice and deployment
 configuration before making changes to the public service.
 The existing `preview/server.py` and its shared mailbox and request log must never be exposed publicly.
+The linked policy draft is `preview/site/privacy.html`; the static website build copies it alongside
+the public homepage. Confirm the contact inbox, retention practices, and legal requirements before
+publishing it.
 
 The app uses Supabase email/password accounts, user-owned checklist rows, Tavily search, and an
 opt-in AI explanation. The shared Pip mailbox, automatic sends, and private request history are not
-available to public users. Search sends the name and location to Tavily and its providers. Optional AI
+available to public users. Search sends the entered name, city, state, and any optional address, birth
+date, and phone number to Tavily and its search partners with explicit per-search consent. Search details
+are cleared from the form when sent and are not saved to the matching profile. Providers may retain them.
+Optional AI
 requests send the supplied text to the configured Ollama instance. Users must explicitly consent.
-Search supports Spokeo, Whitepages, TruePeopleSearch, FastPeopleSearch and PeopleFinders, one broker
-at a time. Results are unverified and may be incomplete; users can try different name and location
-variations and follow each broker's official opt-out process themselves.
+Search supports a limited public-web query or Spokeo, Whitepages, TruePeopleSearch, FastPeopleSearch
+and PeopleFinders, one broker at a time. It cannot search the entire internet. Results are unverified
+and may be incomplete; users must verify matches and follow each broker's official opt-out process.
+The checklist review button only pre-fills the broker host and listing URL; it does not add an entry,
+verify a match, identify the official opt-out page, or submit a removal request.
+The test shared-mailbox flow asks for the user's residence state independently of the listing.
+`preview/privacy_states.json` contains a dated state-law reference; routing sends California users to
+DROP guidance and users in other listed states to an applicability review. It does not assert a right
+or deadline or assume the broker is covered. For other states it directs the user to the broker's
+official suppression process rather than preparing an email. Expired reference data fails to review.
+This is not the complete state-specific legal-email routing requested for a future release; state-law
+details, broker applicability, deadlines and rejection handling still need verification and review.
 For a checklist entry named Spokeo with a supported HTTPS profile URL, the dashboard provides a
 review and manual handoff: the user checks the listing and confirms authorization before opening
 Spokeo's official form. The user enters the displayed profile URL and an accessible email address,
@@ -115,12 +130,25 @@ authenticated user's Supabase session. If that update fails, the dashboard repor
 success and asks the user to update the checklist manually; email delivery and removal remain
 unconfirmed.
 
-Allowlisted test users may optionally save their own names, locations, and addresses in an encrypted
+Allowlisted test users may optionally save their own names, locations, addresses, birth date and phone in an encrypted
 matching profile and delete it from the dashboard. Account-confirmed cleanup also removes profiles.
 Account identifiers remain unencrypted, and older backups can retain deleted data. Profiles are not
 used for automatic matching or removal: search snippets cannot establish identity, and Whitepages
 blocked a test listing check. A user can copy the first listed name and location into the existing search
 form, which requires separate consent before sending those fields to Tavily; addresses are not sent.
+
+An additional weekly public-web search is disabled by default. In a controlled test deployment only,
+set `PRYVATE_WEEKLY_SEARCH_ENABLED=1` alongside the shared test service, restricted account guard, and
+Tavily key. A separate opt-in sends the first saved name, location and address and any saved birth date
+and phone to Tavily and its partners every seven days, using an encrypted snapshot of the confirmed
+profile. The latest results are encrypted and replaced on each attempt. Search attempts consume the
+existing daily quota; failures are reported and are not retried until the next weekly interval. The
+worker holds the account ownership guard during the call; stopping or deleting a profile waits for an
+in-flight search and deletes the snapshot and results. Account deletion cleanup also removes them.
+Providers and backups may retain copies. Search results are incomplete and unverified, never trigger
+removal or resubmission, and must be reviewed by the user. Changes to the saved profile are not used
+until the user stops and re-enables searches. This worker and its retention need independent security
+and privacy review before wider use.
 
 For private testing only, `deploy/configure-shared-test.py` asks for the confirmed account ID,
 explicit permission to send a test email to Pip's own mailbox, and the mailbox password with hidden
@@ -388,7 +416,7 @@ Keep the Cloudflare credentials and quota database private and backed up appropr
 ## Checks
 
 Run `npm test`, `npm run build`, and
-`python3 -m unittest -q test_api test_browser_jobs test_followups test_followup_monitor test_monitor_worker test_monitor_cleanup test_monitor_ownership test_monitor_database test_shared_inbox test_shared_requests test_shared_transport test_shared_worker test_shared_setup test_mail_vault test_mail_oauth test_mail_reader test_mail_monitor test_mail_connect test_mail_setup test_admin_auth`
+`python3 -m unittest -q test_api test_browser_jobs test_followups test_followup_monitor test_monitor_worker test_monitor_cleanup test_monitor_ownership test_monitor_database test_shared_inbox test_shared_requests test_shared_transport test_shared_worker test_weekly_search test_shared_setup test_mail_vault test_mail_oauth test_mail_reader test_mail_monitor test_mail_connect test_mail_setup test_admin_auth`
 from this directory after installing the optional mail and admin dependencies. The API
 tests mock authentication and external services; they do not prove email delivery, model quality, or
 public deployment security. `test/rls-check.sql` must also pass in the actual Supabase project.

@@ -1,4 +1,6 @@
-import re, unittest
+import re, tempfile, unittest
+from pathlib import Path
+from unittest.mock import patch
 import build_public
 
 
@@ -18,5 +20,16 @@ class PublicBuildTests(unittest.TestCase):
         for target in re.findall(r'href="#([a-z]+)"', self.html): self.assertIn(f'id="{target}"', self.html)
     def test_no_external_resources(self):
         self.assertEqual(re.findall(r'(?:src|href)="(https?://[^"]+)"', self.html),
-                         ['https://crystal-kitsune-studios.com'] if 'crystal-kitsune-studios.com' in self.html else [])
+                         ['https://app.pryvate.me/?signup=1', 'https://app.pryvate.me/?signup=1',
+                          'https://crystal-kitsune-studios.com'])
+    def test_privacy_policy_is_linked_and_copied(self):
+        self.assertIn('href="/privacy.html"', self.html)
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / 'public'
+            with patch.object(build_public, 'OUT', output):
+                build_public.main()
+            policy = (output / 'privacy.html').read_text('utf-8')
+            self.assertIn('do not use your personal information', policy)
+            self.assertIn('Tavily', policy)
+            self.assertIn('privacy@pryvate.me', policy)
 if __name__ == '__main__': unittest.main()

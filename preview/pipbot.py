@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """Pip: a small, consent-first people-search discovery assistant."""
 from __future__ import annotations
-import argparse, getpass, json, os, re, sys, time, unicodedata
+import argparse, getpass, ipaddress, json, os, re, sys, time, unicodedata
 from dataclasses import dataclass
 from typing import Callable
 from urllib.error import HTTPError, URLError
-from urllib.parse import urlencode, urlsplit
+from urllib.parse import urlencode, urlsplit, urlunsplit
 from urllib.request import Request, build_opener, HTTPRedirectHandler
 
 VERSION='0.3.0'
@@ -69,6 +69,33 @@ def parse_results(payload,broker:Broker):
         if len(matches)>=50:break
     return matches
 
+def parse_web_results(payload):
+    if not isinstance(payload,dict) or not isinstance(payload.get('results'),list):
+        raise PipError('The search service returned an invalid response.')
+    matches=[];seen=set()
+    for item in payload['results']:
+        if not isinstance(item,dict): continue
+        url=item.get('url')
+        if not isinstance(url,str) or len(url)>1500 or any(ord(c)<33 or ord(c)==127 for c in url): continue
+        try:
+            parts=urlsplit(url)
+            host=(parts.hostname or '').lower().rstrip('.')
+            if (parts.scheme.lower()!='https' or not host or '.' not in host or parts.username or parts.password
+                    or parts.port not in (None,443) or host.endswith(('.local','.localhost','.internal'))):
+                continue
+            try: ipaddress.ip_address(host)
+            except ValueError: pass
+            else: continue
+            url=urlunsplit(('https',host,parts.path,'',''))
+        except ValueError:
+            continue
+        if url in seen: continue
+        seen.add(url)
+        matches.append({'title':display_text(item.get('title'),160) or 'Untitled result',
+                        'url':url,'snippet':display_text(item.get('content'))})
+        if len(matches)>=20: break
+    return matches
+
 class SearchResults(list):
     def __init__(self, values=(), unavailable=None, raw_count=None, engine_notes=None):
         super().__init__(values)
@@ -110,13 +137,14 @@ def search(query:str,broker:Broker,opener=None):
             notes.append((engine,category))
     return SearchResults(matches, count, len(result['results']), notes)
 
-def search_tavily(query:str,broker:Broker,api_key:str,opener=None):
+def search_tavily(query:str,broker:Broker | None,api_key:str,opener=None):
     # Opt-in only: no redirects, automatic fallback, retries, query parameters, or logged key.
     if not api_key or not api_key.isascii() or any(ord(c)<33 or ord(c)>126 for c in api_key):
         raise PipError('A valid Tavily API key is required.')
     payload={'query':query,'search_depth':'basic','max_results':20,
-             'include_domains':[broker.domain], 'include_answer':False,
+             'include_answer':False,
              'include_raw_content':False,'auto_parameters':False}
+    if broker is not None: payload['include_domains']=[broker.domain]
     req=Request('https://api.tavily.com/search',data=json.dumps(payload).encode(),
                 headers={'Authorization':'Bearer '+api_key,'Content-Type':'application/json','Accept':'application/json'},method='POST')
     opener=opener or build_opener(NoRedirect())
@@ -131,7 +159,7 @@ def search_tavily(query:str,broker:Broker,api_key:str,opener=None):
         raise PipError(f'Tavily returned HTTP {e.code}; no retry or fallback was made.') from None
     except (URLError,TimeoutError,OSError): raise PipError('Could not reach Tavily; no fallback was made.') from None
     except (UnicodeError,json.JSONDecodeError): raise PipError('Tavily did not return valid JSON.') from None
-    matches=parse_results(result,broker)
+    matches=parse_results(result,broker) if broker is not None else parse_web_results(result)
     return SearchResults(matches,None,len(result['results']))
 
 from urllib.parse import unquote

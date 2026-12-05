@@ -21,6 +21,17 @@ class TestProviders(unittest.TestCase):
         self.assertEqual(op.request.get_header('Authorization'),'Bearer fake-token')
         req=json.loads(op.request.data);self.assertEqual(req['include_domains'],['spokeo.com']);self.assertEqual(req['search_depth'],'basic');self.assertFalse(req['include_raw_content'])
         self.assertEqual(result.raw_count,2);self.assertEqual(len(result),1);self.assertIsNone(result.unavailable)
+    def test_public_web_search_returns_unverified_safe_links_without_domain_filter(self):
+        op=Opener({'results':[
+            {'url':'https://example.test/person?tracking=private#details','title':'<b>Candidate</b>','content':'Snippet'},
+            {'url':'https://example.test/person?other=1','title':'Duplicate'},
+            {'url':'http://example.test/person'}, {'url':'https://127.0.0.1/private'},
+            {'url':'https://attacker@site.test/person'}, {'url':'https://service.local/person'},
+        ]})
+        results=p.search_tavily('Example Person',None,'fake-token',op)
+        self.assertNotIn('include_domains',json.loads(op.request.data))
+        self.assertEqual(len(results),1)
+        self.assertEqual(results[0],{'url':'https://example.test/person','title':'Candidate','snippet':'Snippet'})
     def test_http_error_never_shows_key(self):
         err=HTTPError('https://api.tavily.com/search',429,'fake-token',{},None)
         with self.assertRaises(p.PipError) as cm:p.search_tavily('q',self.b,'fake-token',Opener(error=err))

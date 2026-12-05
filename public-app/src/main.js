@@ -31,6 +31,7 @@ let mailReadSequence = 0;
 let sharedReadSequence = 0;
 let sharedDraftId = null;
 let profileSequence = 0;
+let weeklySequence = 0;
 let featureSequence = 0;
 const pendingEntries = new Set();
 const dateDrafts = new Map();
@@ -101,6 +102,7 @@ function setView(user) {
     $('mail-link-entry').replaceChildren();
     sharedReadSequence++;
     profileSequence++;
+    weeklySequence++;
     featureSequence++;
     if (browserJobTimer) clearTimeout(browserJobTimer);
     browserJobTimer = null;
@@ -123,16 +125,20 @@ function setView(user) {
     $('browser-jobs').hidden = true;
     $('browser-jobs-list').replaceChildren();
     message('browser-jobs-status', '');
-    for (const id of ['shared-nav', 'profile-card', 'pip-requests', 'connected-mail-card']) $(id).hidden = true;
+    for (const id of ['shared-nav', 'profile-card', 'weekly-card', 'pip-requests', 'connected-mail-card']) $(id).hidden = true;
     message('features-status', '');
     sharedDraftId = null;
     $('shared-form').reset();
     $('shared-entry').replaceChildren();
     $('shared-requests').replaceChildren();
     message('shared-preview', ''); message('shared-status', '');
+    $('shared-routing').replaceChildren();
     $('profile-form').reset();
-    for (const id of ['profile-names', 'profile-locations', 'profile-addresses']) $(id).value = '';
+    for (const id of ['profile-names', 'profile-locations', 'profile-addresses', 'profile-birthday', 'profile-phone']) $(id).value = '';
     $('profile-consent').checked = false;
+    $('weekly-consent').checked = false;
+    $('weekly-results').replaceChildren(); message('weekly-status', '');
+    for (const id of ['weekly-enable', 'weekly-disable', 'weekly-refresh']) $(id).disabled = false;
     for (const id of ['profile-show', 'profile-save', 'profile-delete', 'profile-search']) $(id).disabled = false;
     message('profile-status', '');
     $('shared-send').hidden = true;
@@ -486,6 +492,20 @@ if (!url || !key) {
         }
       });
       controls.append(select, dateLabel, save, remove); item.append(controls);
+      if (!$('pip-requests').hidden && entry.listing_url &&
+          ['whitepages', 'spokeo'].includes(entry.broker.trim().toLowerCase())) {
+        const request = text('button', 'Review request with Pip');
+        request.type = 'button'; request.className = 'secondary';
+        request.addEventListener('click', () => {
+          $('shared-form').reset();
+          $('shared-entry').value = entry.id;
+          sharedDraftId = null; $('shared-send').hidden = true; message('shared-preview', '');
+          $('shared-routing').replaceChildren();
+          message('shared-status', 'Confirm this listing is yours and review authorization before preparing a request.');
+          $('pip-requests').scrollIntoView();
+        });
+        item.append(request);
+      }
       if (entry.broker.trim().toLowerCase() === 'spokeo') {
         const listingUrl = spokeoListingUrl(entry.listing_url);
         if (listingUrl) {
@@ -930,17 +950,21 @@ if (!url || !key) {
       if (viewRevision !== revision || sequence !== featureSequence) return;
       for (const id of ['shared-nav', 'profile-card', 'pip-requests']) $(id).hidden = features.shared_mailbox !== true;
       $('connected-mail-card').hidden = features.connected_mail !== true;
+      $('weekly-card').hidden = features.weekly_search !== true;
       $('browser-jobs').hidden = features.browser_queue !== true;
       $('private-browser').hidden = features.private_browser !== true;
       privateTakeoverEnabled = features.private_takeover === true;
+      renderEntries();
       message('features-status', '');
       if (features.browser_queue === true) loadBrowserJobs(viewRevision);
       if (features.private_browser === true) loadPrivateBrowserJobs(viewRevision);
+      if (features.weekly_search === true) loadWeekly(viewRevision);
     } catch {
       if (viewRevision === revision && sequence === featureSequence) {
-        for (const id of ['shared-nav', 'profile-card', 'pip-requests', 'connected-mail-card']) $(id).hidden = true;
+        for (const id of ['shared-nav', 'profile-card', 'weekly-card', 'pip-requests', 'connected-mail-card']) $(id).hidden = true;
         $('browser-jobs').hidden = true;
         $('private-browser').hidden = true;
+        renderEntries();
         message('features-status', 'Optional features are temporarily unavailable. Refresh to try again.');
       }
     }
@@ -953,6 +977,11 @@ if (!url || !key) {
   function profileValues(id) {
     return $(id).value.split('\n').map(value => value.trim()).filter(Boolean);
   }
+  function currentProfile() {
+    return { names: profileValues('profile-names'), locations: profileValues('profile-locations'),
+      addresses: profileValues('profile-addresses'), birthday: $('profile-birthday').value,
+      phone: $('profile-phone').value.trim() };
+  }
   function profileBusy(busy) {
     for (const id of ['profile-show', 'profile-save', 'profile-delete', 'profile-search']) $(id).disabled = busy;
   }
@@ -963,6 +992,7 @@ if (!url || !key) {
       const { profile } = await pipRequest('/api/shared/profile/get', {});
       if (viewRevision !== revision || sequence !== profileSequence) return;
       for (const field of ['names', 'locations', 'addresses']) $(`profile-${field}`).value = (profile?.[field] || []).join('\n');
+      for (const field of ['birthday', 'phone']) $(`profile-${field}`).value = profile?.[field] || '';
       $('profile-consent').checked = false;
       message('profile-status', profile ? 'Profile loaded.' : 'No profile saved yet.');
     } catch (error) { if (viewRevision === revision && sequence === profileSequence) message('profile-status', error.message); }
@@ -973,21 +1003,22 @@ if (!url || !key) {
     const viewRevision = revision, sequence = ++profileSequence;
     profileBusy(true);
     try {
-      const profile = { names: profileValues('profile-names'), locations: profileValues('profile-locations'),
-        addresses: profileValues('profile-addresses') };
+      const profile = currentProfile();
       const result = await pipRequest('/api/shared/profile/save', { profile, consent: $('profile-consent').checked === true });
       if (viewRevision === revision && sequence === profileSequence) message('profile-status', result.message);
     } catch (error) { if (viewRevision === revision && sequence === profileSequence) message('profile-status', error.message); }
     finally { if (sequence === profileSequence) profileBusy(false); }
   });
   $('profile-delete').addEventListener('click', async () => {
-    if (!confirm('Delete your saved matching profile? Older backups may retain copies.')) return;
+    if (!confirm('Delete your matching profile and stop weekly searches? Older backups may retain copies.')) return;
     const viewRevision = revision, sequence = ++profileSequence;
     profileBusy(true);
     try {
       const result = await pipRequest('/api/shared/profile/delete', {});
       if (viewRevision !== revision || sequence !== profileSequence) return;
       $('profile-form').reset();
+      $('weekly-consent').checked = false;
+      if (!$('weekly-card').hidden) await loadWeekly(viewRevision);
       message('profile-status', result.message);
     } catch (error) { if (viewRevision === revision && sequence === profileSequence) message('profile-status', error.message); }
     finally { if (sequence === profileSequence) profileBusy(false); }
@@ -1002,6 +1033,48 @@ if (!url || !key) {
     $('search-name').focus();
     message('profile-status', 'Review the search and consent before sending it to Tavily. Addresses are not included.');
   });
+  async function loadWeekly(viewRevision) {
+    const sequence = ++weeklySequence;
+    try {
+      const state = await pipRequest('/api/shared/weekly/get', {});
+      if (viewRevision !== revision || sequence !== weeklySequence) return;
+      const list = $('weekly-results'); list.replaceChildren();
+      for (const result of state.results) appendSearchResult(list, result);
+      const details = state.enabled
+        ? `Next search: ${state.next_at.slice(0, 10)}. Last attempt: ${state.status}.`
+        : 'Weekly searches are off.';
+      message('weekly-status', `${details}${state.worker_available ? '' : ' Search worker is unavailable.'}`);
+    } catch (error) {
+      if (viewRevision === revision && sequence === weeklySequence) message('weekly-status', error.message);
+    }
+  }
+  function weeklyBusy(busy) {
+    for (const id of ['weekly-enable', 'weekly-disable', 'weekly-refresh']) $(id).disabled = busy;
+  }
+  $('weekly-enable').addEventListener('click', async () => {
+    const viewRevision = revision;
+    if ($('weekly-consent').checked !== true) return message('weekly-status', 'Consent is required for recurring searches.');
+    weeklyBusy(true);
+    try {
+      await pipRequest('/api/shared/weekly/enable', { consent: true, profile: currentProfile() });
+      if (viewRevision !== revision) return;
+      $('weekly-consent').checked = false;
+      await loadWeekly(viewRevision);
+    } catch (error) { if (viewRevision === revision) message('weekly-status', error.message); }
+    finally { if (viewRevision === revision) weeklyBusy(false); }
+  });
+  $('weekly-disable').addEventListener('click', async () => {
+    const viewRevision = revision;
+    weeklyBusy(true);
+    try {
+      await pipRequest('/api/shared/weekly/disable', {});
+      if (viewRevision !== revision) return;
+      $('weekly-consent').checked = false;
+      await loadWeekly(viewRevision);
+    } catch (error) { if (viewRevision === revision) message('weekly-status', error.message); }
+    finally { if (viewRevision === revision) weeklyBusy(false); }
+  });
+  $('weekly-refresh').addEventListener('click', () => loadWeekly(revision));
   function populateSharedEntries() {
     const choices = $('shared-entry'); choices.replaceChildren();
     const placeholder = text('option', 'Select a Whitepages or Spokeo entry'); placeholder.value = ''; choices.append(placeholder);
@@ -1113,11 +1186,21 @@ if (!url || !key) {
     const viewRevision = revision;
     const button = event.currentTarget.querySelector('button'); button.disabled = true;
     sharedDraftId = null; $('shared-send').hidden = true; message('shared-preview', '');
+    $('shared-routing').replaceChildren();
     try {
       const data = await pipRequest('/api/shared/prepare', { checklist_id: $('shared-entry').value,
-        name: $('shared-name').value, place: $('shared-place').value, verified: $('shared-consent').checked === true,
+        name: $('shared-name').value, place: $('shared-place').value, state: $('shared-state').value.trim().toUpperCase(),
+        verified: $('shared-consent').checked === true,
         consent: $('shared-consent').checked === true });
       if (viewRevision !== revision) return;
+      if (data.routing) {
+        $('shared-routing').append(text('p', data.routing.guidance));
+        if (data.routing.url) $('shared-routing').append(link('Open official privacy process', data.routing.url));
+        if (data.routing.route === 'SUPPRESSION_FLOW') {
+          message('shared-status', 'No email was prepared or sent. Complete the broker’s process yourself.');
+          return;
+        }
+      }
       showSharedDraft(data.id, data.draft);
       message('shared-status', 'Review the request before sending. Pip will monitor replies and may send one follow-up.');
     } catch (error) { if (viewRevision === revision) message('shared-status', error.message); }
@@ -1326,22 +1409,49 @@ if (!url || !key) {
       if (viewRevision === revision) message('mail-connect-status', error.message);
     }
   };
+  function appendSearchResult(list, result) {
+    const item = document.createElement('li');
+    const href = safeUrl(result.url);
+    item.append(link(result.title, result.url), text('p', result.snippet));
+    if (href) {
+      item.append(text('p', `Website: ${new URL(href).hostname}`));
+      const review = text('button', 'Review in checklist');
+      review.type = 'button'; review.className = 'secondary';
+      review.addEventListener('click', () => {
+        const host = new URL(href).hostname;
+        $('broker').value = ({ 'spokeo.com': 'Spokeo', 'www.spokeo.com': 'Spokeo',
+          'whitepages.com': 'Whitepages', 'www.whitepages.com': 'Whitepages' })[host] || host;
+        $('listing').value = href;
+        $('optout').value = '';
+        $('checklist').scrollIntoView();
+        message('entries-status', 'Verify this is your listing and enter the broker’s official opt-out page before adding it.');
+      });
+      item.append(review);
+    }
+    list.append(item);
+  }
   $('search-form').addEventListener('submit', async event => {
     event.preventDefault(); const viewRevision = revision; lastSearch = null; $('search-results').replaceChildren();
     const button = event.currentTarget.querySelector('button'); button.disabled = true;
+    const body = { name: $('search-name').value, place: [$('search-place').value, $('search-state').value].filter(Boolean).join(' '),
+      address: $('search-address').value, birthday: $('search-birthday').value, phone: $('search-phone').value,
+      broker: $('search-broker').value, provider: 'tavily', consent: $('search-consent').checked,
+      sensitive_consent: $('search-sensitive-consent').checked, review: true };
+    if ((body.address || body.birthday || body.phone) && body.sensitive_consent !== true) {
+      button.disabled = false;
+      return message('search-status', 'Confirm consent before sending address, birth date or phone.');
+    }
+    event.currentTarget.reset();
     message('search-status', 'Searching Tavily…');
-    const body = { name: $('search-name').value, place: $('search-place').value, broker: $('search-broker').value,
-      provider: 'tavily', consent: $('search-consent').checked, review: true };
     try {
       const data = await pipRequest('/api/search', body);
       if (viewRevision !== revision) return;
-      lastSearch = { name: body.name, place: body.place, broker: body.broker,
-        results: data.results.slice(0, 10).map(({ title, snippet }) => ({ title, snippet })) };
-      for (const result of data.results) {
-        const item = document.createElement('li');
-        item.append(link(result.title, result.url), text('p', result.snippet)); $('search-results').append(item);
+      if (body.broker !== 'web' && !body.address && !body.birthday && !body.phone) {
+        lastSearch = { name: body.name, place: body.place, broker: body.broker,
+          results: data.results.slice(0, 10).map(({ title, snippet }) => ({ title, snippet })) };
       }
-      message('search-status', `${data.results.length} candidates. These are not verified; no results do not prove absence.`);
+      for (const result of data.results) appendSearchResult($('search-results'), result);
+      message('search-status', `${data.results.length} possible matches. Search is incomplete; verify each result independently.`);
     } catch (error) { if (viewRevision === revision) message('search-status', error.message); } finally { button.disabled = false; }
   });
   $('mail-form').addEventListener('submit', async event => {

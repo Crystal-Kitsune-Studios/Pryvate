@@ -96,16 +96,7 @@
       <a class="account-back" href="#checklist">← Back to dashboard</a>
     </section>
     <section id="private" hidden>
-      <div class="dashboard-top"><div><p class="eyebrow">YOUR SPACE <span>✦</span> YOUR PACE</p><h1>Your privacy dashboard<span>.</span></h1><p>A calmer corner of the internet, just for you.</p></div><div class="privacy-pill"><span aria-hidden="true">✦</span> You’re in control</div></div>
-      <div class="welcome-banner">
-        <div class="welcome-copy"><p class="eyebrow">A LITTLE HELP FROM PIP</p><h2>Small steps.<br><em>More privacy.</em></h2><p>Keep your opt-outs organized and take the next step whenever you’re ready.</p><a class="banner-link" href="#checklist">Go to your checklist <span aria-hidden="true">↗</span></a></div>
-      </div>
-      <div class="stats" aria-label="Checklist overview">
-        <div class="stat"><span class="stat-icon lavender" aria-hidden="true">◈</span><div><span class="stat-label">ON YOUR CHECKLIST</span><strong id="stat-total">—</strong><small>Up to 200 shown</small></div></div>
-        <div class="stat"><span class="stat-icon peach" aria-hidden="true">✳</span><div><span class="stat-label">NEED ATTENTION</span><strong id="stat-attention">—</strong><small>Not started or reappeared</small></div></div>
-        <div class="stat"><span class="stat-icon blue" aria-hidden="true">↗</span><div><span class="stat-label">SUBMITTED</span><strong id="stat-submitted">—</strong><small>Waiting for your review</small></div></div>
-        <div class="stat"><span class="stat-icon mint" aria-hidden="true">✓</span><div><span class="stat-label">MARKED REMOVED</span><strong id="stat-removed">—</strong><small>Confirmed by you</small></div></div>
-      </div>
+      <div class="dashboard-top"><div><p class="eyebrow">YOUR SPACE <span>✦</span> YOUR PACE</p><h1>Your dashboard<span>.</span></h1><p>Your privacy requests, all in one place.</p></div><a class="dashboard-action" href="#checklist">↓ View checklist</a></div>
       <section class="card progress-card" aria-labelledby="progress-title">
         <div class="card-heading"><div><p class="eyebrow">YOUR PROGRESS</p><h2 id="progress-title">Your requests at a glance</h2></div><span class="card-symbol" aria-hidden="true">◈</span></div>
         <p>Based on your own status updates for the most recent 200 checklist entries. “Removed” means you marked it removed, not that Pip verified it.</p>
@@ -117,6 +108,12 @@
           <div class="progress-row"><label for="progress-reappeared">Reappeared</label><progress id="progress-reappeared" value="0" max="1"></progress><strong id="progress-count-reappeared">0</strong></div>
         </div>
       </section>
+      <div class="stats" aria-label="Checklist overview">
+        <div class="stat"><span class="stat-icon lavender" aria-hidden="true">◈</span><div><span class="stat-label">ON YOUR CHECKLIST</span><strong id="stat-total">—</strong><small>Up to 200 shown</small></div></div>
+        <div class="stat"><span class="stat-icon peach" aria-hidden="true">✳</span><div><span class="stat-label">NEED ATTENTION</span><strong id="stat-attention">—</strong><small>Not started or reappeared</small></div></div>
+        <div class="stat"><span class="stat-icon blue" aria-hidden="true">↗</span><div><span class="stat-label">SUBMITTED</span><strong id="stat-submitted">—</strong><small>Waiting for your review</small></div></div>
+        <div class="stat"><span class="stat-icon mint" aria-hidden="true">✓</span><div><span class="stat-label">MARKED REMOVED</span><strong id="stat-removed">—</strong><small>Confirmed by you</small></div></div>
+      </div>
       <div class="dashboard-grid">
       <div class="card checklist-card" id="checklist"><div class="card-heading"><div><p class="eyebrow">ONE STEP AT A TIME</p><h2>Your checklist</h2></div><span class="card-symbol" aria-hidden="true">✳</span></div><p>Keep track of opt-outs you submit yourself. Verify every listing and use each broker’s official process.</p>
         <form id="entry-form">
@@ -169,16 +166,26 @@
       <p id="features-status" role="status"></p>
       <section class="card shared-card" id="profile-card" aria-labelledby="profile-title" hidden>
         <p class="eyebrow">HELP PIP RECOGNIZE YOU</p><h2 id="profile-title">Your matching profile</h2>
-        <p>Test accounts only. Save your own names, locations and addresses encrypted on Pryvate's server. You can edit or delete them here. Pip cannot yet reliably verify listings or automatically request removal based on this profile.</p>
+        <p>Test accounts only. Save your own matching details encrypted on Pryvate's server. You can edit or delete them here. Pip cannot reliably verify listings or automatically request removal based on this profile.</p>
         <button type="button" class="secondary" id="profile-show">Show my profile</button>
         <form id="profile-form">
           <label>Full names and former names <span>One per line</span><textarea id="profile-names" maxlength="1509" required></textarea></label>
           <label>Current and former cities or states <span>One per line, optional</span><textarea id="profile-locations" maxlength="1509"></textarea></label>
           <label>Current and former street addresses <span>One per line, optional</span><textarea id="profile-addresses" maxlength="1509"></textarea></label>
+          <label>Birth date <span>Optional</span><input id="profile-birthday" type="date"></label>
+          <label>Phone number <span>Optional</span><input id="profile-phone" type="tel" maxlength="100"></label>
           <label class="check"><input id="profile-consent" type="checkbox" required> This is my information, and I consent to Pryvate storing it for my matching profile.</label>
           <div class="actions"><button type="submit" id="profile-save">Save profile</button><button type="button" class="secondary" id="profile-delete">Delete profile</button><button type="button" class="secondary" id="profile-search">Use first listed name and location for search</button></div>
         </form>
         <p id="profile-status" role="status"></p>
+      </section>
+      <section class="card shared-card" id="weekly-card" aria-labelledby="weekly-title" hidden>
+        <p class="eyebrow">OPTIONAL TEST FEATURE</p><h2 id="weekly-title">Weekly public-web searches</h2>
+        <p>Save or load your profile above and review it before enabling. Every seven days Pryvate sends the first saved name, location and address, plus any saved birth date and phone number, to Tavily and its search partners, which may retain them. This uses a snapshot: to change the details sent, stop and re-enable searches with your updated profile.</p>
+        <p>Results are incomplete, unverified and encrypted on Pryvate's server. Stopping deletes the snapshot and saved results; an in-progress search may finish before stopping. Deleting your profile also stops searches. Backups and providers may retain copies.</p>
+        <label class="check"><input id="weekly-consent" type="checkbox"> I authorize these recurring searches and sending the saved details shown above to Tavily and its partners.</label>
+        <div class="actions"><button type="button" id="weekly-enable">Enable weekly searches</button><button type="button" class="secondary" id="weekly-disable">Stop and delete results</button><button type="button" class="secondary" id="weekly-refresh">Refresh results</button></div>
+        <p id="weekly-status" role="status"></p><ul id="weekly-results"></ul>
       </section>
       <section class="card shared-card" id="pip-requests" aria-labelledby="shared-title" hidden>
         <p class="eyebrow">PIP'S SHARED MAILBOX</p><h2 id="shared-title">Whitepages and Spokeo requests</h2>
@@ -190,19 +197,33 @@
         <form id="shared-form">
           <label>Whitepages or Spokeo checklist entry <select id="shared-entry" required><option value="">Select an entry</option></select></label>
           <label>Your name <input id="shared-name" maxlength="100" required></label>
+          <label>State where you live <span>Two-letter abbreviation</span><input id="shared-state" maxlength="2" pattern="[A-Za-z]{2}" required></label>
           <label>City or state (optional) <input id="shared-place" maxlength="100"></label>
           <label class="check"><input id="shared-consent" type="checkbox" required> I verified that this listing is mine and authorize Pip to send this request, send one automatic follow-up, and periodically visit the listing URL.</label>
           <button type="submit">Prepare request</button>
         </form>
+        <div id="shared-routing" role="status"></div>
         <pre id="shared-preview"></pre>
         <button type="button" id="shared-send" hidden>Confirm and send</button>
         <p id="shared-status" role="status"></p><ul id="shared-requests"></ul>
       </section>
       <div class="tools-heading" id="pip-tools"><div><p class="eyebrow">A LITTLE HELP ALONG THE WAY</p><h2>Pip’s tools <span>✦</span></h2></div><p>Up to 20 requests per account and 100 total each day, resetting at midnight UTC. Failed requests may count.</p></div>
       <div class="tool-grid">
-      <details class="card tool-card" id="search-tool"><summary><span class="tool-icon lavender" aria-hidden="true">⌕</span><span>Find possible listings</span></summary><p>Tavily receives your name and location and may share them with search partners. Results are unverified and can belong to someone else.</p>
-        <form id="search-form"><label>Name <input id="search-name" maxlength="100" required></label><label>City or state (optional)<input id="search-place" maxlength="100"></label><label>Broker<select id="search-broker"><option value="spokeo">Spokeo</option><option value="whitepages">Whitepages</option><option value="truepeoplesearch">TruePeopleSearch</option><option value="fastpeoplesearch">FastPeopleSearch</option><option value="peoplefinders">PeopleFinders</option></select></label><label class="check"><input id="search-consent" type="checkbox" required> I am searching for myself or have permission, and consent to sending this search to Tavily.</label><button>Search with Pip</button></form>
-        <p>Try a different name variation or location if you don't find a listing. Search results may be incomplete.</p><p id="search-status" role="status"></p><ul id="search-results"></ul>
+      <details class="card tool-card" id="search-tool"><summary><span class="tool-icon lavender" aria-hidden="true">⌕</span><span>Find possible listings</span></summary><p>Search a limited set of publicly indexed web results or one broker. Pip cannot search the entire internet. Results may belong to someone else and do not prove a listing exists or has been removed.</p>
+        <form id="search-form">
+          <label>Name <input id="search-name" maxlength="100" required autocomplete="off"></label>
+          <label>City (optional) <input id="search-place" maxlength="100" autocomplete="off"></label>
+          <label>State (optional) <input id="search-state" maxlength="100" autocomplete="off"></label>
+          <label>Street address (optional) <input id="search-address" maxlength="100" autocomplete="off"></label>
+          <label>Birth date (optional) <input id="search-birthday" type="date" autocomplete="off"></label>
+          <label>Phone number (optional) <input id="search-phone" type="tel" maxlength="100" autocomplete="off"></label>
+          <label>Search scope <select id="search-broker"><option value="web">Public web</option><option value="spokeo">Spokeo</option><option value="whitepages">Whitepages</option><option value="truepeoplesearch">TruePeopleSearch</option><option value="fastpeoplesearch">FastPeopleSearch</option><option value="peoplefinders">PeopleFinders</option></select></label>
+          <p>All details you enter are sent to Tavily and may be shared with its search partners, which may retain them. Search details are not saved to your profile and are cleared from this form when sent. Results remain visible until the next search or sign-out.</p>
+          <label class="check"><input id="search-consent" type="checkbox" required> I am searching for myself or have permission, and consent to sending my search to Tavily.</label>
+          <label class="check"><input id="search-sensitive-consent" type="checkbox"> If I entered an address, birth date, or phone number, I consent to sending those details to Tavily and its search partners.</label>
+          <button>Search with Pip</button>
+        </form>
+        <p>Results are unverified links from third parties. Open them cautiously; more details can narrow results but may also hide matches.</p><p id="search-status" role="status"></p><ul id="search-results"></ul>
         <details><summary>Official opt-out information</summary><p><a href="https://www.spokeo.com/optout" target="_blank" rel="noopener noreferrer">Spokeo</a> · <a href="https://www.whitepages.com/privacy/consumer-rights" target="_blank" rel="noopener noreferrer">Whitepages</a> · <a href="https://www.truepeoplesearch.com/removal" target="_blank" rel="noopener noreferrer">TruePeopleSearch</a> · <a href="https://www.fastpeoplesearch.com/optout" target="_blank" rel="noopener noreferrer">FastPeopleSearch</a> · <a href="https://www.peoplefinders.com/do-not-sell" target="_blank" rel="noopener noreferrer">PeopleFinders</a></p></details>
       </details>
       <details class="card tool-card"><summary><span class="tool-icon peach" aria-hidden="true">✉</span><span>Review an email</span></summary><p>Paste text only, not passwords or verification codes. Pip cannot inspect attachments and cannot guarantee a message is safe.</p>
@@ -219,12 +240,12 @@
     <details class="privacy-notice">
       <summary>Privacy and your data</summary>
       <p>Accounts and checklist entries are stored with Supabase. Account emails are sent through our mail provider. You can remove checklist entries in your dashboard; contact <a href="mailto:privacy@pryvate.me">privacy@pryvate.me</a> to request account deletion or ask about your data.</p>
-      <p>Searches send the name and location you enter to Tavily and its providers. Pip questions and optional AI email reviews are sent to our AI server. Do not include passwords, verification codes, or identity documents. Cloudflare handles connections to the app; our service keeps account-based usage counts to enforce limits.</p>
+      <p>Searches send the details you enter, including any optional address, birth date, and phone number, to Tavily and its search partners. Search details are not saved to your profile. Pip questions and optional AI email reviews are sent to our AI server. Do not include passwords, verification codes, or identity documents. Cloudflare handles connections to the app; our service keeps account-based usage counts to enforce limits.</p>
       <p>For opted-in test requests, Pip stores your request encrypted on Pryvate's server, sends your name and listing to the broker from the shared mailbox, checks that mailbox for replies, and visits the listing URL periodically. If a reply needs review, you can view its bounded text in your dashboard on demand; links and attachments are not opened, and Pryvate does not save a copy of the reply in its request database. Mail remains with the email provider and broker under their policies. Cancel monitoring on your dashboard; contact us to request deletion.</p>
       <p>Test users can optionally save a matching profile encrypted on Pryvate's server. It is not currently used for automatic searches or removals. Delete it on your dashboard; backups may retain older copies.</p>
       <p>Third-party services may retain data under their own policies. Search results and AI advice can be wrong and should be independently verified.</p>
     </details>
-    Built for people, not data brokers. · <a href="https://pryvate.me">Pryvate</a>
+    Built for people, not data brokers. · <a href="https://pryvate.me">Pryvate</a> · <a href="https://pryvate.me/privacy.html">Privacy policy</a>
   </footer>
   <script type="module" src="/src/main.js"></script>
 </body>

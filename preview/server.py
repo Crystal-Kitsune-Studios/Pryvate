@@ -35,6 +35,7 @@ class Handler(BaseHTTPRequestHandler):
         if not self.valid_host(): return self.send_json(403,{'error':'Invalid host.'})
         if self.path in ('/','/index.html'): path,ctype=ROOT/'index.html','text/html; charset=utf-8'
         elif self.path=='/fox.webp': path,ctype=ROOT/'fox.webp','image/webp'
+        elif self.path=='/privacy.html': path,ctype=ROOT/'privacy.html','text/html; charset=utf-8'
         else: return self.send_json(404,{'error':'Not found.'})
         try: return self.send_bytes(200,path.read_bytes(),ctype)
         except OSError: return self.send_json(500,{'error':'Site file is unavailable.'})
@@ -79,11 +80,26 @@ class Handler(BaseHTTPRequestHandler):
     def search(self,data):
         if data.get('consent') is not True: return self.send_json(400,{'error':'Consent is required.'})
         broker_id=data.get('broker'); provider=data.get('provider')
-        if broker_id not in pipbot.BROKERS or provider not in ('searxng','tavily'): return self.send_json(400,{'error':'Invalid broker or provider.'})
+        if (not isinstance(broker_id,str) or (broker_id not in pipbot.BROKERS and broker_id != 'web') or provider not in ('searxng','tavily')
+                or (broker_id == 'web' and provider != 'tavily')):
+            return self.send_json(400,{'error':'Invalid broker or provider.'})
         name=data.get('name'); place=data.get('place','')
-        if not isinstance(name,str) or not isinstance(place,str): return self.send_json(400,{'error':'Invalid search fields.'})
+        extras=[data.get(field,'') for field in ('address','birthday','phone')]
+        if not all(isinstance(value,str) for value in (name,place,*extras)):
+            return self.send_json(400,{'error':'Invalid search fields.'})
         name=pipbot.clean_identity(name,'Name',True); place=pipbot.clean_identity(place,'Location')
-        broker=pipbot.BROKERS[broker_id]; query=pipbot.make_query(broker,name,place)
+        extras=[pipbot.clean_identity(value,label) for value,label in zip(extras,('Address','Birth date','Phone'))]
+        if any(extras) and data.get('sensitive_consent') is not True:
+            return self.send_json(400,{'error':'Consent is required to send address, birth date or phone to the search provider.'})
+        if extras[1]:
+            from datetime import date
+            try:
+                if date.fromisoformat(extras[1]).isoformat() != extras[1]: raise ValueError()
+            except ValueError:
+                return self.send_json(400,{'error':'Enter a valid birth date.'})
+        broker=pipbot.BROKERS.get(broker_id)
+        query=pipbot.make_query(broker,name,place) if broker else ' '.join(filter(None,(name,place)))
+        query=' '.join((query,*filter(None,extras)))
         if provider=='tavily':
             if not self.server.tavily_key: return self.send_json(400,{'error':'Tavily is not enabled. Restart with --tavily and enter your key in the server terminal.'})
             results=pipbot.search_tavily(query,broker,self.server.tavily_key)
@@ -91,7 +107,7 @@ class Handler(BaseHTTPRequestHandler):
         candidates=[{'title':pipbot.terminal_text(x['title']),'url':pipbot.terminal_text(x['url']),'snippet':pipbot.terminal_text(x['snippet'])} for x in results[:20]]
         visible=candidates if data.get('review') is True else [x for x in candidates if pipbot.name_in_title(x['title'],name)]
         notes=[f'{name}: {reason}' for name,reason in results.engine_notes]
-        self.send_json(200,{'raw':results.raw_count,'accepted':len(results),'unavailable':results.unavailable,'notes':notes,'results':visible,'review':data.get('review') is True,'optout':broker.optout})
+        self.send_json(200,{'raw':results.raw_count,'accepted':len(results),'unavailable':results.unavailable,'notes':notes,'results':visible,'review':data.get('review') is True,'optout':broker.optout if broker else None})
     def email(self,data):
         text=data.get('message','')
         if not isinstance(text,str) or not text.strip() or len(text)>20_000: return self.send_json(400,{'error':'Enter email text (up to 20,000 characters). Do not include attachments.'})

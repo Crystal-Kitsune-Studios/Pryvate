@@ -158,6 +158,8 @@ class EndpointTests(unittest.TestCase):
         self.server.private_takeovers = None
         self.server.shared_monitor = None
         self.server.shared_listing_monitor = None
+        self.server.weekly_search = None
+        self.server.weekly_monitor = None
         self.server.get_shared_entry = api.shared_checklist_entry
         self.server.verify_checklist = api.owns_checklist
 
@@ -177,11 +179,18 @@ class EndpointTests(unittest.TestCase):
         self.server.get_shared_entry = lambda _p, _k, token, _id: entry if token == 'valid' else None
         self.server.shared_monitor = SimpleNamespace(thread=SimpleNamespace(is_alive=lambda: True), healthy=True)
         self.server.shared_listing_monitor = SimpleNamespace(thread=SimpleNamespace(is_alive=lambda: True), healthy=True)
-        body = {'checklist_id': entry_id, 'name': 'Jane Example', 'verified': True, 'consent': True}
+        body = {'checklist_id': entry_id, 'name': 'Jane Example', 'state': 'CA', 'verified': True, 'consent': True}
         self.assertEqual(self.post('/api/shared/prepare', body | {'consent': False})[0], 400)
         self.assertEqual(self.post('/api/shared/prepare', body, token='other')[0], 404)
+        self.assertEqual(self.post('/api/shared/prepare', body | {'state': 'XX'})[0], 400)
+        status, handoff = self.post('/api/shared/prepare', body | {'state': 'IL'})
+        self.assertEqual(status, 200)
+        self.assertEqual(handoff['routing']['route'], 'SUPPRESSION_FLOW')
+        self.assertNotIn('draft', handoff)
+        self.assertEqual(requests.list_for_user(USER), [])
         status, result = self.post('/api/shared/prepare', body)
         self.assertEqual(status, 200)
+        self.assertEqual(result['routing']['route'], 'CA_DELETE_ACT')
         request_id = result['id']
         self.assertEqual(result['draft']['to'], 'privacyrequest@whitepages.com')
         self.assertEqual(self.post('/api/shared/preview', {'id': request_id}, token='other')[0], 409)
@@ -220,7 +229,7 @@ class EndpointTests(unittest.TestCase):
         self.server.get_shared_entry = lambda _p, _k, _token, _id: entry
         self.server.shared_monitor = SimpleNamespace(thread=SimpleNamespace(is_alive=lambda: True), healthy=True)
         self.server.shared_listing_monitor = SimpleNamespace(thread=SimpleNamespace(is_alive=lambda: True), healthy=True)
-        body = {'checklist_id': entry_id, 'name': 'Jane Example', 'verified': True, 'consent': True}
+        body = {'checklist_id': entry_id, 'name': 'Jane Example', 'state': 'CO', 'verified': True, 'consent': True}
         self.assertEqual(self.post('/api/shared/prepare', body, token='other')[0], 403)
         self.assertEqual(self.post('/api/shared/prepare', body | {'verified': False})[0], 400)
         status, result = self.post('/api/shared/prepare', body)
@@ -261,7 +270,7 @@ class EndpointTests(unittest.TestCase):
         self.server.shared_monitor = SimpleNamespace(thread=SimpleNamespace(is_alive=lambda: True), healthy=True)
         self.server.shared_listing_monitor = SimpleNamespace(thread=SimpleNamespace(is_alive=lambda: True), healthy=True)
         status, result = self.post('/api/shared/prepare', {
-            'checklist_id': entry_id, 'name': 'Jane Example', 'verified': True, 'consent': True,
+            'checklist_id': entry_id, 'name': 'Jane Example', 'state': 'CA', 'verified': True, 'consent': True,
         })
         self.assertEqual(status, 200)
         request_id = result['id']
@@ -278,13 +287,13 @@ class EndpointTests(unittest.TestCase):
         self.server.mail = SimpleNamespace(allowed_users={OTHER_USER})
         self.assertEqual(self.post('/api/features', {}, token=None)[0], 401)
         self.assertEqual(self.post('/api/features', {})[1],
-                         {'shared_mailbox': True, 'connected_mail': False, 'browser_queue': False, 'private_browser': False, 'private_takeover': False})
+                         {'shared_mailbox': True, 'connected_mail': False, 'browser_queue': False, 'private_browser': False, 'private_takeover': False, 'weekly_search': False})
         self.assertEqual(self.post('/api/features', {}, token='other')[1],
-                         {'shared_mailbox': False, 'connected_mail': True, 'browser_queue': False, 'private_browser': False, 'private_takeover': False})
+                         {'shared_mailbox': False, 'connected_mail': True, 'browser_queue': False, 'private_browser': False, 'private_takeover': False, 'weekly_search': False})
         self.server.shared = None
         self.server.mail = None
         self.assertEqual(self.post('/api/features', {})[1],
-                         {'shared_mailbox': False, 'connected_mail': False, 'browser_queue': False, 'private_browser': False, 'private_takeover': False})
+                         {'shared_mailbox': False, 'connected_mail': False, 'browser_queue': False, 'private_browser': False, 'private_takeover': False, 'weekly_search': False})
 
     def test_private_browser_review_and_worker_are_scoped(self):
         from private_browser_jobs import PrivateBrowserJobs
@@ -429,6 +438,33 @@ class EndpointTests(unittest.TestCase):
         self.assertIsNone(self.post('/api/shared/profile/get', {})[1]['profile'])
         self.assertEqual(self.post('/api/shared/profile/get', {}, token=None)[0], 401)
 
+    def test_weekly_search_is_allowlisted_separately_consented_and_deleted_with_profile(self):
+        from shared_requests import SharedRequests
+        from shared_service import SharedService
+        from weekly_search import WeeklySearch
+
+        @contextmanager
+        def account(_user):
+            yield True
+
+        requests = SharedRequests(os.path.join(self.tempdir.name, f'weekly-{time.time_ns()}.sqlite'), os.urandom(32))
+        self.addCleanup(requests.close)
+        self.server.shared = SharedService(requests, [USER, OTHER_USER], lambda *_: None,
+                                           lambda *_: None, lambda *_: None, account_guard=account)
+        self.server.weekly_search = WeeklySearch(requests, [USER], account, lambda *_: [])
+        self.server.weekly_monitor = SimpleNamespace(thread=SimpleNamespace(is_alive=lambda: True), healthy=True)
+        profile = {'names': ['Example Person'], 'locations': [], 'addresses': [], 'birthday': '', 'phone': ''}
+        self.assertTrue(self.post('/api/features', {})[1]['weekly_search'])
+        self.assertFalse(self.post('/api/features', {}, token='other')[1]['weekly_search'])
+        self.assertEqual(self.post('/api/shared/weekly/enable', {'consent': True, 'profile': profile}, token='other')[0], 503)
+        self.assertEqual(self.post('/api/shared/profile/save', {'profile': profile, 'consent': True})[0], 200)
+        self.assertEqual(self.post('/api/shared/weekly/enable', {'consent': False, 'profile': profile})[0], 400)
+        self.assertEqual(self.post('/api/shared/weekly/enable', {'consent': True, 'profile': profile})[0], 200)
+        self.assertTrue(self.post('/api/shared/weekly/get', {})[1]['enabled'])
+        self.assertEqual(self.post('/api/shared/profile/delete', {})[0], 200)
+        self.assertFalse(self.post('/api/shared/weekly/get', {})[1]['enabled'])
+        self.assertEqual(self.post('/api/shared/weekly/get', {}, token=None)[0], 401)
+
     def test_requires_auth_and_restricts_private_mailbox(self):
         for path in ('/api/search', '/api/email', '/api/ask'):
             self.assertEqual(self.post(path, {}, token=None)[0], 401)
@@ -509,6 +545,17 @@ class EndpointTests(unittest.TestCase):
                                  (f'site:{broker.domain} Jane Example Chicago', broker))
                 self.assertEqual(self.post('/api/search', {**body, 'consent': False})[0], 400)
                 self.assertEqual(search.call_count, 1)
+
+    def test_public_web_search_requires_consent_for_sensitive_fields(self):
+        body = {'provider': 'tavily', 'name': 'Jane Example', 'place': 'Chicago IL',
+                'broker': 'web', 'consent': True, 'review': True, 'phone': '555-0100'}
+        with patch.object(api.pipbot, 'search_tavily', return_value=api.pipbot.SearchResults([], None, 0)) as search:
+            self.assertEqual(self.post('/api/search', body)[0], 400)
+            search.assert_not_called()
+            status, result = self.post('/api/search', body | {'sensitive_consent': True})
+            self.assertEqual(status, 200)
+            self.assertIsNone(result['optout'])
+            self.assertEqual(search.call_args.args[:2], ('Jane Example Chicago IL 555-0100', None))
 
     def test_job_is_private_and_polling_does_not_consume_quota(self):
         started = threading.Event()

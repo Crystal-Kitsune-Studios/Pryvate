@@ -18,6 +18,7 @@ class Tests(unittest.TestCase):
         c.request(method,path,body,headers);r=c.getresponse();content=r.read();status=r.status;c.close();return status,content
     def test_page_and_private_files(self):
         self.assertEqual(self.req('GET','/')[0],200);self.assertEqual(self.req('GET','/pipbot.py')[0],404)
+        self.assertEqual(self.req('GET','/privacy.html')[0],200)
         self.assertEqual(self.req('GET','/../../etc/passwd')[0],404)
     def test_reject_bad_origin_and_host(self):
         self.assertEqual(self.req('POST','/api/search',{},origin='https://evil.example')[0],403)
@@ -34,6 +35,19 @@ class Tests(unittest.TestCase):
             status,b=self.req('POST','/api/search',{**base,'review':True});d=json.loads(b)
             self.assertEqual(len(d['results']),1);self.assertEqual(d['notes'],['brave: rate limited']);self.assertNotIn('fake-tavily-key',b.decode())
             self.assertEqual(search.call_args.args[2],'fake-tavily-key')
+    def test_public_web_search_requires_consent_for_optional_identity_details(self):
+        base={'name':'Jane Doe','place':'Chicago IL','broker':'web','provider':'tavily',
+              'consent':True,'review':True,'address':'123 Main St','birthday':'1990-01-02','phone':'555-0100'}
+        with patch.object(pipbot,'search_tavily',return_value=pipbot.SearchResults([],None,0)) as search:
+            self.assertEqual(self.req('POST','/api/search',base)[0],400)
+            self.assertEqual(self.req('POST','/api/search',{**base,'sensitive_consent':True,'birthday':'invalid'})[0],400)
+            self.assertEqual(self.req('POST','/api/search',{**base,'sensitive_consent':True,'consent':False})[0],400)
+            search.assert_not_called()
+            status,raw=self.req('POST','/api/search',{**base,'sensitive_consent':True})
+            self.assertEqual(status,200)
+            self.assertIsNone(json.loads(raw)['optout'])
+            self.assertEqual(search.call_args.args,('Jane Doe Chicago IL 123 Main St 1990-01-02 555-0100',None,'fake-tavily-key'))
+            self.assertEqual(self.req('POST','/api/search',{**base,'provider':'searxng','sensitive_consent':True})[0],400)
     def test_email_offline_and_ai_opt_in(self):
         with patch.object(local_ai,'review',return_value='AI demo') as ai:
             status,b=self.req('POST','/api/email',{'message':'Subject: Hello\n\nHello','ai':False});self.assertEqual(status,200);self.assertIsNone(json.loads(b)['ai']);ai.assert_not_called()

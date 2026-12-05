@@ -1,0 +1,8 @@
+{
+  "last_verified": "2026-12-05",
+  "source": "https://fpf.org/wp-content/uploads/2025/07/FPF-Effective-Dates-Chart-v1.7.pdf",
+  "source_as_of": "2026-07-10",
+  "comprehensive": ["CA", "CO", "CT", "DE", "IN", "IA", "KY", "MD", "MN", "MT", "NE", "NH", "NJ", "OR", "RI", "TN", "TX", "UT", "VA"],
+  "limited": ["FL"],
+  "pending": {"AL": "2027-05-01", "LA": "2027-01-01", "OK": "2027-01-01", "VT": "2028-01-01"}
+}

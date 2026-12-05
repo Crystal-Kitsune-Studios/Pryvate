@@ -2,6 +2,7 @@
 
 import uuid
 
+import privacy_routing
 from shared_inbox import MAX_REPLY_MESSAGES, SharedInboxError, present_reply
 from shared_requests import RECIPIENTS, SharedRequestError
 
@@ -42,6 +43,9 @@ class SharedService:
             raise ValueError('Select a supported checklist entry.')
         broker = str(entry['broker']).strip().lower()
         entry_id = entry.get('id')
+        routing = privacy_routing.route(data.get('state'), broker)
+        if routing['route'] == 'SUPPRESSION_FLOW':
+            return {'routing': routing}
         draft, metadata = self.build_draft({'broker': broker, 'name': data.get('name'),
                                             'place': data.get('place', ''), 'listing': entry.get('listing_url'),
                                             'verified': True, 'authorized': True})
@@ -51,7 +55,7 @@ class SharedService:
                 if owned is not True:
                     raise SharedRequestError('Account or checklist ownership is unavailable.')
                 request_id = self.requests.prepare(user, entry_id, broker, draft, consent=True)
-        return {'id': request_id, 'draft': draft}
+        return {'id': request_id, 'draft': draft, 'routing': routing}
 
     def send_initial(self, user, request_id, confirmed, now):
         if confirmed is not True:

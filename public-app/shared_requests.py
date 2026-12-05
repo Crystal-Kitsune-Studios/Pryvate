@@ -75,6 +75,10 @@ class SharedRequests:
                 """)
                 db.execute("CREATE TABLE IF NOT EXISTS matching_profiles "
                            "(user_id TEXT PRIMARY KEY, profile BLOB NOT NULL)")
+                db.execute("""CREATE TABLE IF NOT EXISTS weekly_searches (
+                    user_id TEXT PRIMARY KEY, profile BLOB NOT NULL, results BLOB,
+                    next_at TEXT NOT NULL, last_at TEXT, status TEXT NOT NULL
+                )""")
                 columns = {row[1] for row in db.execute('PRAGMA table_info(shared_requests)')}
                 for column in ('followup_message_id', 'listing_next_at', 'listing_checked_at',
                                'listing_hint', 'listing_previous'):
@@ -181,11 +185,13 @@ class SharedRequests:
             db.execute('PRAGMA secure_delete = ON')
             db.execute('DELETE FROM shared_requests WHERE user_id = ?', (user_id,))
             db.execute('DELETE FROM matching_profiles WHERE user_id = ?', (user_id,))
+            db.execute('DELETE FROM weekly_searches WHERE user_id = ?', (user_id,))
             db.commit()
 
     def save_profile(self, user_id, profile):
         _uuid(user_id)
-        if not isinstance(profile, dict) or set(profile) != {'names', 'locations', 'addresses'}:
+        if (not isinstance(profile, dict) or not {'names', 'locations', 'addresses'} <= set(profile)
+                or set(profile) - {'names', 'locations', 'addresses', 'birthday', 'phone'}):
             raise ValueError('Invalid matching profile.')
         normalized = {}
         for field in ('names', 'locations', 'addresses'):
@@ -203,6 +209,20 @@ class SharedRequests:
             normalized[field] = cleaned
         if not normalized['names']:
             raise ValueError('Add at least one name.')
+        for field in ('birthday', 'phone'):
+            if field not in profile:
+                continue
+            value = profile[field]
+            if not isinstance(value, str) or len(value) > 100 or any(ord(char) < 32 or ord(char) == 127 for char in value):
+                raise ValueError('Invalid matching profile details.')
+            value = value.strip()
+            if field == 'birthday' and value:
+                try:
+                    if datetime.strptime(value, '%Y-%m-%d').date().isoformat() != value:
+                        raise ValueError()
+                except ValueError:
+                    raise ValueError('Enter a valid birth date.') from None
+            normalized[field] = value
         nonce = os.urandom(12)
         aad = json.dumps(['matching-profile', user_id], separators=(',', ':')).encode()
         encrypted = nonce + self.cipher.encrypt(nonce, json.dumps(normalized).encode(), aad)
@@ -226,6 +246,7 @@ class SharedRequests:
         with self.lock, closing(sqlite3.connect(self.path)) as db:
             db.execute('PRAGMA secure_delete = ON')
             db.execute('DELETE FROM matching_profiles WHERE user_id = ?', (user_id,))
+            db.execute('DELETE FROM weekly_searches WHERE user_id = ?', (user_id,))
             db.commit()
 
     def cancel(self, user_id, request_id):

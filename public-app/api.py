@@ -307,6 +307,8 @@ class PublicServer(ThreadingHTTPServer):
         self.shared = shared
         self.shared_monitor = None
         self.shared_listing_monitor = None
+        self.weekly_search = None
+        self.weekly_monitor = None
         self.get_shared_entry = get_shared_entry
         self.verify_checklist = verify_checklist
         self.jobs = AIJobs()
@@ -562,7 +564,8 @@ class Handler(preview.Handler):
                       '/api/mail/check', '/api/mail/monitor')
         shared_paths = ('/api/shared/list', '/api/shared/prepare', '/api/shared/preview', '/api/shared/reply',
                         '/api/shared/send', '/api/shared/cancel', '/api/shared/profile/get',
-                        '/api/shared/profile/save', '/api/shared/profile/delete')
+                        '/api/shared/profile/save', '/api/shared/profile/delete',
+                        '/api/shared/weekly/get', '/api/shared/weekly/enable', '/api/shared/weekly/disable')
         browser_paths = ('/api/browser-jobs/create', '/api/browser-jobs/list', '/api/browser-jobs/review',
                          '/api/browser-jobs/dismiss')
         private_browser_paths = ('/api/private-browser/create', '/api/private-browser/list', '/api/private-browser/preview',
@@ -717,6 +720,7 @@ class Handler(preview.Handler):
                     'private_browser': bool(self.server.private_browser_jobs and user in self.server.private_browser_users),
                     'private_takeover': bool(self.server.private_takeovers and self.server.private_browser_jobs
                                              and user in self.server.private_browser_users),
+                    'weekly_search': bool(self.server.weekly_search and user in self.server.weekly_search.allowed_users),
                 })
             if self.path in shared_paths:
                 shared = self.server.shared
@@ -733,8 +737,37 @@ class Handler(preview.Handler):
                         shared.save_profile(user, data.get('profile'), data.get('consent'))
                         return self.send_json(200, {'message': 'Matching profile saved.'})
                     if self.path == '/api/shared/profile/delete':
-                        shared.requests.delete_profile(user)
-                        return self.send_json(200, {'message': 'Matching profile deleted.'})
+                        weekly = self.server.weekly_search
+                        if weekly and user in weekly.allowed_users:
+                            with weekly.user_lock(user):
+                                shared.requests.delete_profile(user)
+                        else:
+                            shared.requests.delete_profile(user)
+                        return self.send_json(200, {'message': 'Matching profile and any weekly searches deleted.'})
+                    if self.path.startswith('/api/shared/weekly/'):
+                        weekly = self.server.weekly_search
+                        if not weekly or user not in weekly.allowed_users:
+                            return self.send_json(503, {'error': 'Weekly searches are not enabled.'})
+                        if self.path == '/api/shared/weekly/get':
+                            if data:
+                                raise ValueError('Invalid weekly search request.')
+                            status = weekly.status(user)
+                            monitor = self.server.weekly_monitor
+                            status['worker_available'] = bool(monitor and monitor.thread and monitor.thread.is_alive()
+                                                              and monitor.healthy)
+                            return self.send_json(200, status)
+                        if self.path == '/api/shared/weekly/disable':
+                            if data:
+                                raise ValueError('Invalid weekly search request.')
+                            weekly.disable(user)
+                            return self.send_json(200, {'message': 'Weekly searches and saved results deleted.'})
+                        if set(data) != {'consent', 'profile'}:
+                            raise ValueError('Invalid weekly search request.')
+                        monitor = self.server.weekly_monitor
+                        if not monitor or not monitor.thread or not monitor.thread.is_alive() or not monitor.healthy:
+                            return self.send_json(503, {'error': 'Weekly search worker is unavailable.'})
+                        weekly.enable(user, data['consent'], data['profile'])
+                        return self.send_json(200, {'message': 'Weekly searches enabled.'})
                     if self.path == '/api/shared/list':
                         monitor = self.server.shared_monitor
                         ready = bool(monitor and monitor.thread and monitor.thread.is_alive() and monitor.healthy)
@@ -1109,12 +1142,31 @@ def main():
                                                                         recheck.check_listing))
         app.shared_monitor.start()
         app.shared_listing_monitor.start()
+    if os.environ.get('PRYVATE_WEEKLY_SEARCH_ENABLED') == '1':
+        if not app.shared or not ownership or not tavily_key:
+            raise ValueError('Weekly searches require the shared test service, account guard and Tavily key.')
+        from monitor_worker import MonitorWorker
+        from weekly_search import WeeklySearch
+
+        def weekly_query(user, query):
+            try:
+                if not app.quota.allow(user):
+                    raise pipbot.PipError('Daily search limit reached.')
+                return pipbot.search_tavily(query, None, tavily_key)
+            except QuotaUnavailable:
+                raise pipbot.PipError('Usage tracking is unavailable.') from None
+
+        app.weekly_search = WeeklySearch(requests, users, ownership.account, weekly_query)
+        app.weekly_monitor = MonitorWorker(app.weekly_search)
+        app.weekly_monitor.start()
     print('Public Pip API listening on 127.0.0.1:8766.', flush=True)
     try:
         app.serve_forever()
     except KeyboardInterrupt:
         pass
     finally:
+        if app.weekly_monitor:
+            app.weekly_monitor.stop(timeout=45)
         if app.shared_listing_monitor:
             app.shared_listing_monitor.stop(timeout=40)
         if app.shared_monitor:

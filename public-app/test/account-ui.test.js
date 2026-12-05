@@ -26,8 +26,19 @@ function setup(search = '', initialEntries = [], options = {}) {
         document.getElementById('account-password-confirm').value = '';
       }
       if (this.id === 'profile-form') {
-        for (const id of ['profile-names', 'profile-locations', 'profile-addresses']) document.getElementById(id).value = '';
+        for (const id of ['profile-names', 'profile-locations', 'profile-addresses', 'profile-birthday', 'profile-phone']) document.getElementById(id).value = '';
         document.getElementById('profile-consent').checked = false;
+      }
+      if (this.id === 'shared-form') {
+        document.getElementById('shared-consent').checked = false;
+        document.getElementById('shared-name').value = '';
+        document.getElementById('shared-place').value = '';
+        document.getElementById('shared-state').value = '';
+      }
+      if (this.id === 'search-form') {
+        for (const id of ['search-name', 'search-place', 'search-state', 'search-address', 'search-birthday', 'search-phone']) document.getElementById(id).value = '';
+        for (const id of ['search-consent', 'search-sensitive-consent']) document.getElementById(id).checked = false;
+        document.getElementById('search-broker').value = 'web';
       }
     }
     setAttribute(name, value) { this.attributes[name] = value; }
@@ -132,6 +143,44 @@ test('signup link selects signup and the toggle returns to sign in', async () =>
   ui.get('password').value = 'example-password';
   await ui.submit('auth-form');
   assert.equal(ui.calls[1][0], 'signin');
+});
+
+test('public search requires consent for sensitive fields and offers manual checklist review', async () => {
+  const calls = [];
+  const ui = setup('', [], {
+    fetch: async (path, request) => {
+      calls.push([path, JSON.parse(request.body)]);
+      return { ok: true, headers: { get: () => 'application/json' },
+        async json() { return { results: [{ title: 'Possible match', url: 'https://example.test/person', snippet: 'Unverified' }] }; } };
+    },
+  });
+  await ui.authChange('SIGNED_IN', { user: { id: 'alice' } });
+  ui.get('search-name').value = 'Example Person';
+  ui.get('search-place').value = 'Example City';
+  ui.get('search-state').value = 'CA';
+  ui.get('search-address').value = '123 Example St';
+  ui.get('search-birthday').value = '1990-01-02';
+  ui.get('search-phone').value = '555-0100';
+  ui.get('search-consent').checked = true;
+  await ui.submit('search-form');
+  assert.equal(calls.length, 0);
+  assert.match(ui.get('search-status').textContent, /consent/);
+  ui.get('search-sensitive-consent').checked = true;
+  await ui.submit('search-form');
+  assert.equal(calls[0][0], '/api/search');
+  assert.equal(calls[0][1].broker, 'web');
+  assert.equal(calls[0][1].place, 'Example City CA');
+  assert.equal(calls[0][1].address, '123 Example St');
+  assert.equal(ui.get('search-name').value, '');
+  assert.equal(ui.get('search-phone').value, '');
+  assert.equal(ui.get('search-consent').checked, false);
+  const row = ui.get('search-results').children[0];
+  row.children.find(child => child.textContent === 'Review in checklist').handlers.click();
+  assert.equal(ui.get('broker').value, 'example.test');
+  assert.equal(ui.get('listing').value, 'https://example.test/person');
+  assert.equal(ui.get('optout').value, '');
+  assert.equal(ui.rows.length, 0);
+  assert.match(ui.get('entries-status').textContent, /Verify/);
 });
 
 test('unsolicited token links are removed before the PKCE client starts', () => {
@@ -371,7 +420,7 @@ test('shared mailbox offers supported entries with listings only', async () => {
 
 test('experimental controls follow authenticated capabilities and fail closed', async () => {
   const html = readFileSync(new URL('../index.html', import.meta.url), 'utf8');
-  for (const id of ['shared-nav', 'profile-card', 'pip-requests', 'connected-mail-card']) {
+  for (const id of ['shared-nav', 'profile-card', 'weekly-card', 'pip-requests', 'connected-mail-card']) {
     assert.match(html, new RegExp(`<[^>]+id="${id}"[^>]*\\bhidden\\b`));
   }
   let resolveFeatures;
@@ -619,7 +668,7 @@ test('matching profile can be saved, used for a consented search, and deleted', 
   ui.get('profile-search').handlers.click();
   assert.equal(ui.get('search-name').value, 'Example Person');
   assert.equal(ui.get('search-place').value, 'Example City');
-  assert.equal(ui.get('search-consent').checked, undefined);
+  assert.equal(ui.get('search-consent').checked, false);
   assert.equal(calls.length, 2);
   await ui.get('profile-delete').handlers.click();
   assert.equal(saved, null);
@@ -627,6 +676,79 @@ test('matching profile can be saved, used for a consented search, and deleted', 
   ui.get('profile-names').value = 'Private Name';
   ui.authChange('SIGNED_OUT', null);
   assert.equal(ui.get('profile-names').value, '');
+});
+
+test('weekly search requires separate consent and clears results on stop and sign-out', async () => {
+  const calls = [];
+  let enabled = false;
+  const ui = setup('', [], {
+    featureFetch: true,
+    fetch: async (path, request) => {
+      const body = JSON.parse(request.body);
+      calls.push([path, body]);
+      let data;
+      if (path === '/api/features') data = { shared_mailbox: true, weekly_search: true };
+      if (path === '/api/shared/weekly/enable') { enabled = true; data = {}; }
+      if (path === '/api/shared/weekly/disable') { enabled = false; data = {}; }
+      if (path === '/api/shared/weekly/get') data = {
+        enabled, worker_available: true, next_at: '2026-01-08', status: 'complete',
+        results: enabled ? [{ title: 'Possible listing', url: 'https://example.test/listing', snippet: 'Check it' }] : [],
+      };
+      return { ok: true, headers: { get: () => 'application/json' }, async json() { return data; } };
+    },
+  });
+
+  await ui.authChange('SIGNED_IN', { user: { id: 'alice', email: 'person@example.test' } });
+  ui.get('profile-names').value = 'Example Person';
+  ui.get('profile-birthday').value = '1980-03-04';
+  await ui.get('weekly-enable').handlers.click();
+  assert.equal(calls.some(([path]) => path.endsWith('/enable')), false);
+  ui.get('weekly-consent').checked = true;
+  await ui.get('weekly-enable').handlers.click();
+  const sent = calls.find(([path]) => path.endsWith('/enable'))[1];
+  assert.equal(sent.consent, true);
+  assert.equal(sent.profile.birthday, '1980-03-04');
+  assert.equal(ui.get('weekly-results').children.length, 1);
+  await ui.get('weekly-disable').handlers.click();
+  assert.equal(ui.get('weekly-results').children.length, 0);
+  await ui.authChange('SIGNED_OUT', null);
+  assert.equal(ui.get('profile-birthday').value, '');
+  assert.equal(ui.get('weekly-card').hidden, true);
+});
+
+test('supported checklist entries lead to a fresh request review, not a send', async () => {
+  const entries = [{ id: 'listing-1', broker: 'Whitepages', listing_url: 'https://whitepages.com/name/example',
+    optout_url: 'https://whitepages.com/privacy', status: 'not started' }];
+  const ui = setup('', entries);
+  await ui.authChange('SIGNED_IN', { user: { id: 'alice', email: 'person@example.test' } });
+  ui.get('shared-consent').checked = true;
+  const button = ui.get('entries').children[0].children.find(child => child.textContent === 'Review request with Pip');
+  button.handlers.click();
+  assert.equal(ui.get('shared-entry').value, 'listing-1');
+  assert.equal(ui.get('shared-consent').checked, false);
+  assert.equal(ui.get('shared-send').hidden, true);
+  assert.match(ui.get('shared-status').textContent, /Confirm this listing/);
+});
+
+test('suppression routing opens a manual handoff and never prepares an email', async () => {
+  const calls = [];
+  const ui = setup('', [], {
+    fetch: async (path, request) => {
+      calls.push([path, JSON.parse(request.body)]);
+      return { ok: true, headers: { get: () => 'application/json' }, async json() {
+        return { routing: { route: 'SUPPRESSION_FLOW', guidance: 'Use the official process.',
+          url: 'https://www.spokeo.com/optout' } };
+      } };
+    },
+  });
+  await ui.authChange('SIGNED_IN', { user: { id: 'alice', email: 'person@example.test' } });
+  ui.get('shared-state').value = 'il';
+  ui.get('shared-consent').checked = true;
+  await ui.submit('shared-form');
+  assert.equal(calls[0][1].state, 'IL');
+  assert.equal(ui.get('shared-send').hidden, true);
+  assert.match(ui.get('shared-status').textContent, /No email was prepared/);
+  assert.equal(ui.get('shared-routing').children[1].href, 'https://www.spokeo.com/optout');
 });
 
 test('connecting a mailbox requires consent and binds authorization to the signed-in user', async () => {
