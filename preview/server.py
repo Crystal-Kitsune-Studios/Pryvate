@@ -80,8 +80,8 @@ class Handler(BaseHTTPRequestHandler):
     def search(self,data):
         if data.get('consent') is not True: return self.send_json(400,{'error':'Consent is required.'})
         broker_id=data.get('broker'); provider=data.get('provider')
-        if (not isinstance(broker_id,str) or (broker_id not in pipbot.BROKERS and broker_id != 'web') or provider not in ('searxng','tavily')
-                or (broker_id == 'web' and provider != 'tavily')):
+        if (not isinstance(broker_id,str) or (broker_id not in pipbot.BROKERS and broker_id not in ('web', 'brokers')) or provider not in ('searxng','tavily')
+                or (broker_id in ('web', 'brokers') and provider != 'tavily')):
             return self.send_json(400,{'error':'Invalid broker or provider.'})
         name=data.get('name'); place=data.get('place','')
         extras=[data.get(field,'') for field in ('address','birthday','phone')]
@@ -102,7 +102,11 @@ class Handler(BaseHTTPRequestHandler):
         query=' '.join((query,*filter(None,extras)))
         if provider=='tavily':
             if not self.server.tavily_key: return self.send_json(400,{'error':'Tavily is not enabled. Restart with --tavily and enter your key in the server terminal.'})
-            results=pipbot.search_tavily(query,broker,self.server.tavily_key)
+            if broker_id == 'brokers':
+                results=pipbot.search_tavily(query, None, self.server.tavily_key,
+                                             domains=pipbot.BROKER_SEARCH_DOMAINS)
+            else:
+                results=pipbot.search_tavily(query,broker,self.server.tavily_key)
         else: results=pipbot.search(query,broker)
         candidates=[{'title':pipbot.terminal_text(x['title']),'url':pipbot.terminal_text(x['url']),'snippet':pipbot.terminal_text(x['snippet'])} for x in results[:20]]
         visible=candidates if data.get('review') is True else [x for x in candidates if pipbot.name_in_title(x['title'],name)]

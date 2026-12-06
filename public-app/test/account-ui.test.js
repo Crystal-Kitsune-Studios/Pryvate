@@ -145,6 +145,73 @@ test('signup link selects signup and the toggle returns to sign in', async () =>
   assert.equal(ui.calls[1][0], 'signin');
 });
 
+test('combined search keeps partial results and reports a failed scope', async () => {
+    const calls = [];
+    const ui = setup('', [], {
+      fetch: async (path, request) => {
+        const body = JSON.parse(request.body);
+        calls.push(body.broker);
+        if (body.broker === 'brokers') {
+          return { ok: false, headers: { get: () => 'application/json' },
+            async json() { return { error: 'Search unavailable' }; } };
+        }
+        return { ok: true, headers: { get: () => 'application/json' },
+          async json() { return { results: [{ title: 'Possible match', url: 'https://example.test/person', snippet: '' }] }; } };
+      },
+    });
+    await ui.authChange('SIGNED_IN', { user: { id: 'alice' } });
+    ui.get('search-name').value = 'Example Person';
+    ui.get('search-broker').value = 'both';
+    ui.get('search-consent').checked = true;
+    await ui.submit('search-form');
+    assert.deepEqual(calls, ['web', 'brokers']);
+    assert.equal(ui.get('search-results').children.length, 1);
+    assert.match(ui.get('search-status').textContent, /Broker list: Search unavailable/);
+    assert.match(ui.get('search-status').textContent, /incomplete/);
+});
+
+test('combined search deduplicates results from both scopes', async () => {
+  const ui = setup('', [], {
+    fetch: async (_path, request) => ({ ok: true, headers: { get: () => 'application/json' },
+      async json() {
+        const scope = JSON.parse(request.body).broker;
+        return { results: [
+          { title: 'Same match', url: 'https://example.test/person', snippet: '' },
+          { title: scope, url: `https://${scope}.example.test/person`, snippet: '' },
+        ] };
+      } }),
+  });
+  await ui.authChange('SIGNED_IN', { user: { id: 'alice' } });
+  ui.get('search-name').value = 'Example Person';
+  ui.get('search-broker').value = 'both';
+  ui.get('search-consent').checked = true;
+  await ui.submit('search-form');
+  assert.equal(ui.get('search-results').children.length, 3);
+  assert.match(ui.get('search-status').textContent, /3 possible matches/);
+});
+
+test('breach results and entered address are cleared on sign-out', async () => {
+  const ui = setup('', [], {
+    featureFetch: true,
+    fetch: async path => ({ ok: true, headers: { get: () => 'application/json' },
+      async json() {
+        if (path === '/api/features') return { breach_monitoring: true };
+        if (path === '/api/breach/list') return { worker_available: true, addresses: [
+          { id: 'id', email: 'person@example.test', status: 'pending', breaches: [] },
+        ] };
+        throw new Error('Unexpected request');
+      } }),
+  });
+  await ui.authChange('SIGNED_IN', { user: { id: 'alice' } });
+  await ui.get('breach-refresh').handlers.click();
+  assert.equal(ui.get('breach-results').children.length, 1);
+  ui.get('breach-email').value = 'person@example.test';
+  await ui.authChange('SIGNED_OUT', null);
+  assert.equal(ui.get('breach-results').children.length, 0);
+  assert.equal(ui.get('breach-email').value, '');
+  assert.equal(ui.get('breach-card').hidden, true);
+});
+
 test('public search requires consent for sensitive fields and offers manual checklist review', async () => {
   const calls = [];
   const ui = setup('', [], {

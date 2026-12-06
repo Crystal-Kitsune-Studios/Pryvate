@@ -32,6 +32,7 @@ let sharedReadSequence = 0;
 let sharedDraftId = null;
 let profileSequence = 0;
 let weeklySequence = 0;
+let breachSequence = 0;
 let featureSequence = 0;
 const pendingEntries = new Set();
 const dateDrafts = new Map();
@@ -103,6 +104,7 @@ function setView(user) {
     sharedReadSequence++;
     profileSequence++;
     weeklySequence++;
+    breachSequence++;
     featureSequence++;
     if (browserJobTimer) clearTimeout(browserJobTimer);
     browserJobTimer = null;
@@ -125,7 +127,7 @@ function setView(user) {
     $('browser-jobs').hidden = true;
     $('browser-jobs-list').replaceChildren();
     message('browser-jobs-status', '');
-    for (const id of ['shared-nav', 'profile-card', 'weekly-card', 'pip-requests', 'connected-mail-card']) $(id).hidden = true;
+    for (const id of ['shared-nav', 'profile-card', 'weekly-card', 'breach-card', 'pip-requests', 'connected-mail-card']) $(id).hidden = true;
     message('features-status', '');
     sharedDraftId = null;
     $('shared-form').reset();
@@ -138,6 +140,8 @@ function setView(user) {
     $('profile-consent').checked = false;
     $('weekly-consent').checked = false;
     $('weekly-results').replaceChildren(); message('weekly-status', '');
+    $('breach-form').reset(); $('breach-email').value = ''; $('breach-consent').checked = false;
+    $('breach-results').replaceChildren(); message('breach-status', '');
     for (const id of ['weekly-enable', 'weekly-disable', 'weekly-refresh']) $(id).disabled = false;
     for (const id of ['profile-show', 'profile-save', 'profile-delete', 'profile-search']) $(id).disabled = false;
     message('profile-status', '');
@@ -951,6 +955,7 @@ if (!url || !key) {
       for (const id of ['shared-nav', 'profile-card', 'pip-requests']) $(id).hidden = features.shared_mailbox !== true;
       $('connected-mail-card').hidden = features.connected_mail !== true;
       $('weekly-card').hidden = features.weekly_search !== true;
+      $('breach-card').hidden = features.breach_monitoring !== true;
       $('browser-jobs').hidden = features.browser_queue !== true;
       $('private-browser').hidden = features.private_browser !== true;
       privateTakeoverEnabled = features.private_takeover === true;
@@ -959,9 +964,10 @@ if (!url || !key) {
       if (features.browser_queue === true) loadBrowserJobs(viewRevision);
       if (features.private_browser === true) loadPrivateBrowserJobs(viewRevision);
       if (features.weekly_search === true) loadWeekly(viewRevision);
+      if (features.breach_monitoring === true) loadBreaches(viewRevision);
     } catch {
       if (viewRevision === revision && sequence === featureSequence) {
-        for (const id of ['shared-nav', 'profile-card', 'weekly-card', 'pip-requests', 'connected-mail-card']) $(id).hidden = true;
+        for (const id of ['shared-nav', 'profile-card', 'weekly-card', 'breach-card', 'pip-requests', 'connected-mail-card']) $(id).hidden = true;
         $('browser-jobs').hidden = true;
         $('private-browser').hidden = true;
         renderEntries();
@@ -969,6 +975,84 @@ if (!url || !key) {
       }
     }
   };
+  async function loadBreaches(viewRevision) {
+    const sequence = ++breachSequence;
+    try {
+      const state = await pipRequest('/api/breach/list', {});
+      if (viewRevision !== revision || sequence !== breachSequence) return;
+      const list = $('breach-results');
+      list.replaceChildren();
+      message('breach-status', state.worker_available ? '' : 'Monitoring worker is unavailable.');
+      for (const address of state.addresses) {
+        const item = document.createElement('li');
+        item.append(text('h3', address.email));
+        item.append(text('p', address.status === 'pending' ? 'Email verification required.' :
+          `Last check: ${address.last_at ? address.last_at.slice(0, 10) : 'not yet checked'} (${address.status}).`));
+        if (address.status === 'pending') {
+          const code = document.createElement('input');
+          code.type = 'text'; code.inputMode = 'numeric'; code.maxLength = 8;
+          code.placeholder = '8-digit code'; code.setAttribute('aria-label', `Verification code for ${address.email}`);
+          const verify = text('button', 'Verify and enable monitoring'); verify.type = 'button';
+          verify.addEventListener('click', async () => {
+            verify.disabled = true;
+            try {
+              await pipRequest('/api/breach/confirm', { id: address.id, code: code.value.trim() });
+              if (viewRevision === revision) await loadBreaches(viewRevision);
+            } catch (error) { if (viewRevision === revision) message('breach-status', error.message); }
+            finally { verify.disabled = false; code.value = ''; }
+          });
+          item.append(code, verify);
+        }
+        for (const breach of address.breaches) {
+          const row = document.createElement('div');
+          row.append(text('p', `${breach.title}${breach.date ? ` · ${breach.date}` : ''}${breach.resolved ? ' · Reviewed' : ' · Needs review'}`));
+          if (breach.data_classes.length) row.append(text('p', `Data types: ${breach.data_classes.join(', ')}`));
+          const toggle = text('button', breach.resolved ? 'Mark needs review' : 'Mark reviewed');
+          toggle.type = 'button'; toggle.className = 'secondary';
+          toggle.addEventListener('click', async () => {
+            toggle.disabled = true;
+            try {
+              await pipRequest('/api/breach/resolve', { id: address.id, name: breach.name, resolved: !breach.resolved });
+              if (viewRevision === revision) await loadBreaches(viewRevision);
+            } catch (error) { if (viewRevision === revision) message('breach-status', error.message); }
+            finally { toggle.disabled = false; }
+          });
+          row.append(toggle); item.append(row);
+        }
+        const remove = text('button', 'Stop and delete this address'); remove.type = 'button'; remove.className = 'secondary';
+        remove.addEventListener('click', async () => {
+          if (!confirm('Stop monitoring this address and delete its saved results? Backups and HIBP may retain copies.')) return;
+          remove.disabled = true;
+          try {
+            await pipRequest('/api/breach/remove', { id: address.id });
+            if (viewRevision === revision) await loadBreaches(viewRevision);
+          } catch (error) { if (viewRevision === revision) message('breach-status', error.message); }
+          finally { remove.disabled = false; }
+        });
+        item.append(remove); list.append(item);
+      }
+    } catch (error) { if (viewRevision === revision && sequence === breachSequence) message('breach-status', error.message); }
+  }
+  $('breach-form').addEventListener('submit', async event => {
+    event.preventDefault();
+    const viewRevision = revision;
+    if (!$('breach-consent').checked) return message('breach-status', 'Consent is required for recurring checks.');
+    $('breach-add').disabled = true;
+    try {
+      await pipRequest('/api/breach/start', { email: $('breach-email').value, consent: true });
+      if (viewRevision !== revision) return;
+      $('breach-email').value = ''; $('breach-consent').checked = false;
+      await loadBreaches(viewRevision);
+      if (viewRevision === revision) message('breach-status', 'Verification email sent. Enter the code below.');
+    } catch (error) {
+      if (viewRevision === revision) {
+        await loadBreaches(viewRevision);
+        if (viewRevision === revision) message('breach-status', error.message);
+      }
+    }
+    finally { $('breach-add').disabled = false; }
+  });
+  $('breach-refresh').addEventListener('click', () => loadBreaches(revision));
   function showSharedDraft(id, draft) {
     sharedDraftId = id;
     message('shared-preview', `From: ${draft.from}\nTo: ${draft.to}\nSubject: ${draft.subject}\n\n${draft.body}`);
@@ -1467,15 +1551,30 @@ if (!url || !key) {
     event.currentTarget.reset();
     message('search-status', 'Searching Tavily…');
     try {
-      const data = await pipRequest('/api/search', body);
-      if (viewRevision !== revision) return;
-      if (body.broker !== 'web' && !body.address && !body.birthday && !body.phone) {
-        lastSearch = { name: body.name, place: body.place, broker: body.broker,
-          results: data.results.slice(0, 10).map(({ title, snippet }) => ({ title, snippet })) };
+      const scopes = body.broker === 'both' ? ['web', 'brokers'] : [body.broker];
+      const results = [], seen = new Set(), failures = [];
+      for (const scope of scopes) {
+        if (viewRevision !== revision) return;
+        try {
+          const data = await pipRequest('/api/search', { ...body, broker: scope });
+          if (viewRevision !== revision) return;
+          if (!Array.isArray(data.results)) throw new Error('Search returned invalid results.');
+          for (const result of data.results) {
+            if (!seen.has(result.url)) { seen.add(result.url); results.push(result); }
+          }
+        } catch (error) {
+          if (viewRevision !== revision) return;
+          failures.push(`${scope === 'web' ? 'Public web' : scope === 'brokers' ? 'Broker list' : 'Search'}: ${error.message}`);
+        }
       }
-      for (const result of data.results) appendSearchResult($('search-results'), result);
-      message('search-status', `${data.results.length} possible matches. Search is incomplete; verify each result independently.`);
-    } catch (error) { if (viewRevision === revision) message('search-status', error.message); } finally { button.disabled = false; }
+      if (body.broker !== 'web' && body.broker !== 'both' && body.broker !== 'brokers'
+          && !body.address && !body.birthday && !body.phone && failures.length === 0) {
+        lastSearch = { name: body.name, place: body.place, broker: body.broker,
+          results: results.slice(0, 10).map(({ title, snippet }) => ({ title, snippet })) };
+      }
+      for (const result of results) appendSearchResult($('search-results'), result);
+      message('search-status', `${results.length} possible matches. Search is incomplete; verify each result independently.${failures.length ? ` Failed: ${failures.join('; ')}` : ''}`);
+    } finally { button.disabled = false; }
   });
   $('mail-form').addEventListener('submit', async event => {
     event.preventDefault(); const viewRevision = revision; const button = event.currentTarget.querySelector('button'); button.disabled = true;

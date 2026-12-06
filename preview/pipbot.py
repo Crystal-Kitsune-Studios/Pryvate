@@ -25,6 +25,11 @@ BROKERS={b.id:b for b in [
     Broker('fastpeoplesearch','FastPeopleSearch','fastpeoplesearch.com','https://www.fastpeoplesearch.com/optout','Use the official opt-out form.'),
     Broker('peoplefinders','PeopleFinders','peoplefinders.com','https://www.peoplefinders.com/do-not-sell','Review the official opt-out notice.'),
 ]}
+BROKER_SEARCH_DOMAINS = tuple(b.domain for b in BROKERS.values()) + (
+    'unmask.com', 'information.com', 'truthfinder.com', 'intelius.com',
+    'instantcheckmate.com', 'ussearch.com', 'familytreenow.com',
+    'thatsthem.com', 'searchpeoplefree.com', 'beenverified.com', 'peoplelooker.com',
+)
 class PipError(Exception): pass
 class NoRedirect(HTTPRedirectHandler):
     def redirect_request(self,*args,**kwargs): return None
@@ -137,14 +142,20 @@ def search(query:str,broker:Broker,opener=None):
             notes.append((engine,category))
     return SearchResults(matches, count, len(result['results']), notes)
 
-def search_tavily(query:str,broker:Broker | None,api_key:str,opener=None):
+def search_tavily(query:str,broker:Broker | None,api_key:str,opener=None, *, domains=None):
     # Opt-in only: no redirects, automatic fallback, retries, query parameters, or logged key.
     if not api_key or not api_key.isascii() or any(ord(c)<33 or ord(c)>126 for c in api_key):
         raise PipError('A valid Tavily API key is required.')
     payload={'query':query,'search_depth':'basic','max_results':20,
              'include_answer':False,
              'include_raw_content':False,'auto_parameters':False}
+    if broker is not None and domains is not None:
+        raise PipError('Select one search scope.')
     if broker is not None: payload['include_domains']=[broker.domain]
+    elif domains is not None:
+        if not isinstance(domains, tuple) or not domains or any(d not in BROKER_SEARCH_DOMAINS for d in domains):
+            raise PipError('Invalid broker search scope.')
+        payload['include_domains']=list(domains)
     req=Request('https://api.tavily.com/search',data=json.dumps(payload).encode(),
                 headers={'Authorization':'Bearer '+api_key,'Content-Type':'application/json','Accept':'application/json'},method='POST')
     opener=opener or build_opener(NoRedirect())
@@ -160,6 +171,10 @@ def search_tavily(query:str,broker:Broker | None,api_key:str,opener=None):
     except (URLError,TimeoutError,OSError): raise PipError('Could not reach Tavily; no fallback was made.') from None
     except (UnicodeError,json.JSONDecodeError): raise PipError('Tavily did not return valid JSON.') from None
     matches=parse_results(result,broker) if broker is not None else parse_web_results(result)
+    if domains is not None:
+        matches=[item for item in matches if any(
+            (urlsplit(item['url']).hostname or '') == domain or
+            (urlsplit(item['url']).hostname or '').endswith('.' + domain) for domain in domains)]
     return SearchResults(matches,None,len(result['results']))
 
 from urllib.parse import unquote

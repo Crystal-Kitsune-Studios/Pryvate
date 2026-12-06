@@ -187,6 +187,23 @@
         <div class="actions"><button type="button" id="weekly-enable">Enable weekly searches</button><button type="button" class="secondary" id="weekly-disable">Stop and delete results</button><button type="button" class="secondary" id="weekly-refresh">Refresh results</button></div>
         <p id="weekly-status" role="status"></p><ul id="weekly-results"></ul>
       </section>
+      <section class="card shared-card" id="breach-card" aria-labelledby="breach-title" hidden>
+        <p class="eyebrow">OPTIONAL TEST FEATURE</p><h2 id="breach-title">Data breach monitoring</h2>
+        <p>Verify an email address you control, then Pryvate schedules an initial check and checks it every seven days.
+          Each check sends the full email address to Have I Been Pwned (HIBP), which may retain it.
+          Up to five addresses can be monitored. Results and addresses are encrypted on Pryvate's server;
+          account IDs, schedules, and status are not. Stop monitoring to delete saved results; backups may retain copies.</p>
+        <p>Results are incomplete: HIBP does not return sensitive or retired breaches through this API.
+          Marking a breach reviewed is your own record, not proof it is fixed. No automatic notifications are sent.</p>
+        <form id="breach-form">
+          <label>Email address <input id="breach-email" type="email" maxlength="254" required autocomplete="email"></label>
+          <label class="check"><input id="breach-consent" type="checkbox" required> I control this email address and consent to sending it to HIBP for recurring checks.</label>
+          <button type="submit" id="breach-add">Send verification code</button>
+        </form>
+        <button type="button" class="secondary" id="breach-refresh">Refresh results</button>
+        <p id="breach-status" role="status"></p><ul id="breach-results"></ul>
+        <p>Source: <a href="https://haveibeenpwned.com/" target="_blank" rel="noopener noreferrer">Have I Been Pwned</a></p>
+      </section>
       <section class="card shared-card" id="pip-requests" aria-labelledby="shared-title" hidden>
         <p class="eyebrow">PIP'S SHARED MAILBOX</p><h2 id="shared-title">Whitepages and Spokeo requests</h2>
         <p>Test accounts only. Pip sends your reviewed request from pip@pryvate.me, checks the inbox, and periodically checks the listing URL. If no reply needs review, she sends one follow-up after 14 days. Listing checks are hints, not proof of removal or reappearance.</p>
@@ -217,7 +234,8 @@
           <label>Street address (optional) <input id="search-address" maxlength="100" autocomplete="off"></label>
           <label>Birth date (optional) <input id="search-birthday" type="date" autocomplete="off"></label>
           <label>Phone number (optional) <input id="search-phone" type="tel" maxlength="100" autocomplete="off"></label>
-          <label>Search scope <select id="search-broker"><option value="web">Public web</option><option value="spokeo">Spokeo</option><option value="whitepages">Whitepages</option><option value="truepeoplesearch">TruePeopleSearch</option><option value="fastpeoplesearch">FastPeopleSearch</option><option value="peoplefinders">PeopleFinders</option></select></label>
+          <label>Search scope <select id="search-broker"><option value="web">Public web</option><option value="both">Public web and listed data brokers</option><option value="brokers">Listed data brokers</option><option value="spokeo">Spokeo</option><option value="whitepages">Whitepages</option><option value="truepeoplesearch">TruePeopleSearch</option><option value="fastpeoplesearch">FastPeopleSearch</option><option value="peoplefinders">PeopleFinders</option></select></label>
+          <p>Broker search covers a maintained list including UnMask and Information.com, not every broker. Combined search sends two queries to Tavily and uses two search allowances; each query returns at most 20 indexed results. Sites that block access or aren't indexed may not appear.</p>
           <p>All details you enter are sent to Tavily and may be shared with its search partners, which may retain them. Search details are not saved to your profile and are cleared from this form when sent. Results remain visible until the next search or sign-out.</p>
           <label class="check"><input id="search-consent" type="checkbox" required> I am searching for myself or have permission, and consent to sending my search to Tavily.</label>
           <label class="check"><input id="search-sensitive-consent" type="checkbox"> If I entered an address, birth date, or phone number, I consent to sending those details to Tavily and its search partners.</label>

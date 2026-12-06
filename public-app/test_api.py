@@ -160,6 +160,8 @@ class EndpointTests(unittest.TestCase):
         self.server.shared_listing_monitor = None
         self.server.weekly_search = None
         self.server.weekly_monitor = None
+        self.server.breach_monitor = None
+        self.server.breach_worker = None
         self.server.get_shared_entry = api.shared_checklist_entry
         self.server.verify_checklist = api.owns_checklist
 
@@ -409,13 +411,13 @@ class EndpointTests(unittest.TestCase):
         self.server.mail = SimpleNamespace(allowed_users={OTHER_USER})
         self.assertEqual(self.post('/api/features', {}, token=None)[0], 401)
         self.assertEqual(self.post('/api/features', {})[1],
-                         {'shared_mailbox': True, 'connected_mail': False, 'browser_queue': False, 'private_browser': False, 'private_takeover': False, 'weekly_search': False})
+                         {'shared_mailbox': True, 'connected_mail': False, 'browser_queue': False, 'private_browser': False, 'private_takeover': False, 'weekly_search': False, 'breach_monitoring': False})
         self.assertEqual(self.post('/api/features', {}, token='other')[1],
-                         {'shared_mailbox': False, 'connected_mail': True, 'browser_queue': False, 'private_browser': False, 'private_takeover': False, 'weekly_search': False})
+                         {'shared_mailbox': False, 'connected_mail': True, 'browser_queue': False, 'private_browser': False, 'private_takeover': False, 'weekly_search': False, 'breach_monitoring': False})
         self.server.shared = None
         self.server.mail = None
         self.assertEqual(self.post('/api/features', {})[1],
-                         {'shared_mailbox': False, 'connected_mail': False, 'browser_queue': False, 'private_browser': False, 'private_takeover': False, 'weekly_search': False})
+                         {'shared_mailbox': False, 'connected_mail': False, 'browser_queue': False, 'private_browser': False, 'private_takeover': False, 'weekly_search': False, 'breach_monitoring': False})
 
     def test_private_browser_review_and_worker_are_scoped(self):
         from private_browser_jobs import PrivateBrowserJobs
@@ -678,6 +680,32 @@ class EndpointTests(unittest.TestCase):
             self.assertEqual(status, 200)
             self.assertIsNone(result['optout'])
             self.assertEqual(search.call_args.args[:2], ('Jane Example Chicago IL 555-0100', None))
+
+    def test_broker_list_uses_predefined_domains_and_requires_consent(self):
+        body = {'provider': 'tavily', 'name': 'Jane Example', 'place': 'Chicago IL',
+                'broker': 'brokers', 'consent': True, 'review': True}
+        with patch.object(api.pipbot, 'search_tavily', return_value=api.pipbot.SearchResults([], None, 0)) as search:
+            self.assertEqual(self.post('/api/search', body | {'consent': False})[0], 400)
+            search.assert_not_called()
+            status, result = self.post('/api/search', body)
+            self.assertEqual(status, 200)
+            self.assertIsNone(result['optout'])
+            self.assertEqual(search.call_args.kwargs['domains'], api.pipbot.BROKER_SEARCH_DOMAINS)
+            self.assertEqual(search.call_args.args[:2], ('Jane Example Chicago IL', None))
+
+    def test_breach_endpoints_require_allowlist_and_healthy_worker(self):
+        self.assertEqual(self.post('/api/breach/list', {})[0], 503)
+        monitor = SimpleNamespace(allowed_users={USER}, status=lambda user: [])
+        self.server.breach_monitor = monitor
+        self.assertEqual(self.post('/api/breach/list', {}, token='other')[0], 403)
+        self.assertEqual(self.post('/api/breach/list', {}, token=None)[0], 401)
+        self.assertEqual(self.post('/api/breach/start', {'email': 'one@example.test', 'consent': True})[0], 503)
+        self.server.breach_worker = SimpleNamespace(thread=SimpleNamespace(is_alive=lambda: True), healthy=True)
+        calls = []
+        monitor.start = lambda user, email, consent: calls.append((user, email, consent)) or 'id'
+        self.assertEqual(self.post('/api/breach/start', {'email': 'one@example.test', 'consent': True})[0], 200)
+        self.assertEqual(calls, [(USER, 'one@example.test', True)])
+        self.assertEqual(self.post('/api/breach/list', {})[1]['worker_available'], True)
 
     def test_job_is_private_and_polling_does_not_consume_quota(self):
         started = threading.Event()

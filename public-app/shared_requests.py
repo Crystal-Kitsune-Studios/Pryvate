@@ -85,6 +85,14 @@ class SharedRequests:
                     user_id TEXT PRIMARY KEY, profile BLOB NOT NULL, results BLOB,
                     next_at TEXT NOT NULL, last_at TEXT, status TEXT NOT NULL
                 )""")
+                db.execute("""CREATE TABLE IF NOT EXISTS breach_addresses (
+                    id TEXT PRIMARY KEY, user_id TEXT NOT NULL, payload BLOB NOT NULL,
+                    next_at TEXT, last_at TEXT, status TEXT NOT NULL
+                )""")
+                db.execute("""CREATE TABLE IF NOT EXISTS breach_verification_limits (
+                    user_id TEXT PRIMARY KEY, window_start TEXT NOT NULL, count INTEGER NOT NULL,
+                    last_sent TEXT NOT NULL
+                )""")
                 columns = {row[1] for row in db.execute('PRAGMA table_info(shared_requests)')}
                 for column in ('followup_message_id', 'listing_next_at', 'listing_checked_at',
                                'listing_hint', 'listing_previous'):
@@ -212,7 +220,9 @@ class SharedRequests:
             raise ValueError('Invalid account cleanup cursor.')
         with closing(sqlite3.connect(self.path)) as db:
             rows = db.execute('SELECT user_id FROM (SELECT user_id FROM shared_requests UNION '
-                              'SELECT user_id FROM matching_profiles) WHERE user_id > ? '
+                              'SELECT user_id FROM matching_profiles UNION '
+                              'SELECT user_id FROM breach_addresses UNION '
+                              'SELECT user_id FROM breach_verification_limits) WHERE user_id > ? '
                               'ORDER BY user_id LIMIT ?', (last_user, limit)).fetchall()
             return [row[0] for row in rows]
 
@@ -234,6 +244,8 @@ class SharedRequests:
             db.execute('DELETE FROM shared_requests WHERE user_id = ?', (user_id,))
             db.execute('DELETE FROM matching_profiles WHERE user_id = ?', (user_id,))
             db.execute('DELETE FROM weekly_searches WHERE user_id = ?', (user_id,))
+            db.execute('DELETE FROM breach_addresses WHERE user_id = ?', (user_id,))
+            db.execute('DELETE FROM breach_verification_limits WHERE user_id = ?', (user_id,))
             db.commit()
 
     def save_profile(self, user_id, profile):

@@ -309,6 +309,8 @@ class PublicServer(ThreadingHTTPServer):
         self.shared_listing_monitor = None
         self.weekly_search = None
         self.weekly_monitor = None
+        self.breach_monitor = None
+        self.breach_worker = None
         self.get_shared_entry = get_shared_entry
         self.verify_checklist = verify_checklist
         self.jobs = AIJobs()
@@ -572,7 +574,9 @@ class Handler(preview.Handler):
         private_browser_paths = ('/api/private-browser/create', '/api/private-browser/list', '/api/private-browser/preview',
                                  '/api/private-browser/review', '/api/private-browser/status',
                                  '/api/private-browser/takeover')
-        if self.path not in ('/api/search', '/api/email', '/api/ask', '/api/job', '/api/features') + mail_paths + shared_paths + browser_paths + private_browser_paths:
+        breach_paths = ('/api/breach/list', '/api/breach/start', '/api/breach/confirm',
+                        '/api/breach/remove', '/api/breach/resolve')
+        if self.path not in ('/api/search', '/api/email', '/api/ask', '/api/job', '/api/features') + mail_paths + shared_paths + browser_paths + private_browser_paths + breach_paths:
             return self.send_json(404, {'error': 'Not found.'})
         if self.headers.get('Origin') != self.server.origin:
             return self.send_json(403, {'error': 'Invalid origin.'})
@@ -722,7 +726,47 @@ class Handler(preview.Handler):
                     'private_takeover': bool(self.server.private_takeovers and self.server.private_browser_jobs
                                              and user in self.server.private_browser_users),
                     'weekly_search': bool(self.server.weekly_search and user in self.server.weekly_search.allowed_users),
+                    'breach_monitoring': bool(self.server.breach_monitor and user in self.server.breach_monitor.allowed_users),
                 })
+            if self.path in breach_paths:
+                monitor = self.server.breach_monitor
+                if not monitor:
+                    return self.send_json(503, {'error': 'Breach monitoring is not enabled.'})
+                if user not in monitor.allowed_users:
+                    return self.send_json(403, {'error': 'Breach monitoring is available to test accounts only.'})
+                from followup_monitor import OwnershipUnavailable
+                from shared_requests import SharedRequestError
+                try:
+                    if self.path == '/api/breach/list' and not data:
+                        worker = self.server.breach_worker
+                        return self.send_json(200, {
+                            'addresses': monitor.status(user),
+                            'worker_available': bool(worker and worker.thread and worker.thread.is_alive()
+                                                     and worker.healthy),
+                        })
+                    if self.path == '/api/breach/start' and set(data) == {'email', 'consent'}:
+                        worker = self.server.breach_worker
+                        if not worker or not worker.thread or not worker.thread.is_alive() or not worker.healthy:
+                            return self.send_json(503, {'error': 'Breach monitoring worker is unavailable.'})
+                        identifier = monitor.start(user, data['email'], data['consent'])
+                        return self.send_json(200, {'id': identifier, 'message': 'Verification email sent.'})
+                    if self.path == '/api/breach/confirm' and set(data) == {'id', 'code'}:
+                        monitor.confirm(user, data['id'], data['code'])
+                        return self.send_json(200, {'message': 'Address verified; monitoring is scheduled.'})
+                    if self.path == '/api/breach/remove' and set(data) == {'id'}:
+                        monitor.remove(user, data['id'])
+                        return self.send_json(200, {'message': 'Monitoring stopped and saved results deleted.'})
+                    if self.path == '/api/breach/resolve' and set(data) == {'id', 'name', 'resolved'}:
+                        monitor.resolve(user, data['id'], data['name'], data['resolved'])
+                        return self.send_json(200, {'message': 'Review status updated.'})
+                    raise ValueError('Invalid breach monitoring request.')
+                except ValueError as exc:
+                    return self.send_json(400, {'error': str(exc)})
+                except SharedRequestError as exc:
+                    return self.send_json(409, {'error': str(exc)})
+                except (OwnershipUnavailable, sqlite3.Error, InvalidTag, OSError):
+                    print('Breach monitoring failed; details omitted.', file=sys.stderr)
+                    return self.send_json(503, {'error': 'Breach monitoring is temporarily unavailable.'})
             if self.path in shared_paths:
                 shared = self.server.shared
                 if not shared:
@@ -1165,12 +1209,31 @@ def main():
         app.weekly_search = WeeklySearch(requests, users, ownership.account, weekly_query)
         app.weekly_monitor = MonitorWorker(app.weekly_search)
         app.weekly_monitor.start()
+    if os.environ.get('PRYVATE_BREACH_MONITOR_ENABLED') == '1':
+        if not app.shared or not ownership:
+            raise ValueError('Breach monitoring requires shared test storage and account verification.')
+        from breach_monitor import BreachMonitor, lookup, send_verification
+        from mail_connect import _secret_file
+        from monitor_worker import MonitorWorker
+        key_path = os.environ.get('PRYVATE_HIBP_KEY_FILE')
+        if not key_path:
+            raise ValueError('A HIBP API key file is required for breach monitoring.')
+        hibp_key = _secret_file(key_path).decode('utf-8').strip()
+        if not re.fullmatch(r'[0-9a-fA-F]{32}', hibp_key):
+            raise ValueError('The HIBP API key must be 32 hexadecimal characters.')
+        app.breach_monitor = BreachMonitor(requests, users, ownership.account,
+                                           lambda email, code: send_verification(password, email, code),
+                                           lambda email: lookup(hibp_key, email))
+        app.breach_worker = MonitorWorker(app.breach_monitor, interval=60, max_batches=1)
+        app.breach_worker.start()
     print('Public Pip API listening on 127.0.0.1:8766.', flush=True)
     try:
         app.serve_forever()
     except KeyboardInterrupt:
         pass
     finally:
+        if app.breach_worker:
+            app.breach_worker.stop(timeout=45)
         if app.weekly_monitor:
             app.weekly_monitor.stop(timeout=45)
         if app.shared_listing_monitor:

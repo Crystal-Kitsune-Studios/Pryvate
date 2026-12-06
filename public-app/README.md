@@ -14,8 +14,12 @@ date, and phone number to Tavily and its search partners with explicit per-searc
 are cleared from the form when sent and are not saved to the matching profile. Providers may retain them.
 Optional AI
 requests send the supplied text to the configured Ollama instance. Users must explicitly consent.
-Search supports a limited public-web query or Spokeo, Whitepages, TruePeopleSearch, FastPeopleSearch
-and PeopleFinders, one broker at a time. It cannot search the entire internet. Results are unverified
+Search supports a limited public-web query, a broker-domain query, both together, or a single broker.
+The broker-domain query filters Tavily's index to the domains in `BROKER_SEARCH_DOMAINS`, including
+UnMask and Information.com. This is a maintained search list, not a guarantee each site is indexed,
+available, or searched; it does not establish an official removal process. Each query returns at most
+20 results and the combined option uses two search allowances and up to two Tavily calls. Partial
+failures are displayed. It cannot search the entire internet. Results are unverified
 and may be incomplete; users must verify matches and follow each broker's official opt-out process.
 The checklist review button only pre-fills the broker host and listing URL; it does not add an entry,
 verify a match, identify the official opt-out page, or submit a removal request.
@@ -29,6 +33,22 @@ verification and signed agent permission may apply. Unsupported combinations do 
 or deadline; some require applicability review and others use the broker's suppression process.
 Expired reference data does not produce legal wording. The policy and legal wording still require
 independent legal and operational review.
+The optional breach-monitoring test feature sends a verified email address to Have I Been Pwned
+(HIBP) for an initial check and subsequent weekly checks. HIBP Core receives the full email address,
+and its API excludes sensitive and retired breaches. A user must explicitly consent and verify
+control of each address using a time-limited code before any lookup. Up to five addresses are
+supported; stopping an address deletes its saved results, though backups and providers may retain
+copies. A user-marked review status does not establish that a breach was remediated, and no
+notifications are sent. Addresses, codes and breach results are encrypted in the shared test
+database; account IDs, schedules and status metadata are not.
+
+The feature is off by default. To configure it for the existing shared-mailbox test allowlist,
+provide a paid HIBP Core key in a private 32-hex-character secret file using `PRYVATE_HIBP_KEY_FILE`
+and set `PRYVATE_BREACH_MONITOR_ENABLED=1`. Shared-mailbox storage, the account ownership guard,
+and the local Mailcow sender are required. No account is enrolled by enabling the service. The
+worker runs at most one lookup per minute; a failed check is shown as failed rather than as a clean
+result. Verify HIBP terms, plan limits, delivery, retention, privacy disclosures, and the complete
+verification workflow before deployment or broader release.
 If the legal reference expires or changes after a draft is prepared, sending that draft is blocked;
 the user must contact the privacy team rather than send wording that has not been re-reviewed.
 For a checklist entry named Spokeo with a supported HTTPS profile URL, the dashboard provides a

@@ -32,6 +32,19 @@ class TestProviders(unittest.TestCase):
         self.assertNotIn('include_domains',json.loads(op.request.data))
         self.assertEqual(len(results),1)
         self.assertEqual(results[0],{'url':'https://example.test/person','title':'Candidate','snippet':'Snippet'})
+    def test_broker_domain_search_filters_untrusted_results(self):
+        op=Opener({'results':[
+            {'url':'https://unmask.com/person','title':'Candidate'},
+            {'url':'https://www.information.com/person','title':'Candidate'},
+            {'url':'https://unmask.com.evil.test/person','title':'Unrelated'},
+        ]})
+        results=p.search_tavily('Example Person',None,'fake-token',op,domains=p.BROKER_SEARCH_DOMAINS)
+        self.assertIn('unmask.com',json.loads(op.request.data)['include_domains'])
+        self.assertIn('information.com',json.loads(op.request.data)['include_domains'])
+        self.assertEqual([x['url'] for x in results],
+                         ['https://unmask.com/person','https://www.information.com/person'])
+        with self.assertRaises(p.PipError):
+            p.search_tavily('Example Person',None,'fake-token',op,domains=('evil.test',))
     def test_http_error_never_shows_key(self):
         err=HTTPError('https://api.tavily.com/search',429,'fake-token',{},None)
         with self.assertRaises(p.PipError) as cm:p.search_tavily('q',self.b,'fake-token',Opener(error=err))
