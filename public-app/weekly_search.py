@@ -90,8 +90,10 @@ class WeeklySearch:
                              (user,)).fetchone()
             if not row:
                 return {'enabled': False, 'results': []}
+            results = self._decrypt(user, 'results', row[3]) if row[3] else []
             return {'enabled': True, 'next_at': row[0], 'last_at': row[1], 'status': row[2],
-                    'results': self._decrypt(user, 'results', row[3]) if row[3] else []}
+                    'results': [{**result, 'broker_domain': pipbot.broker_search_domain(result.get('url'))}
+                                for result in results]}
 
     def run_once(self):
         now = self.clock()

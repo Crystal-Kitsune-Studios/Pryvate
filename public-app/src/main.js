@@ -15,6 +15,7 @@ let revision = 0;
 let recovering = false;
 let viewRecovering = false;
 let loadEntries = () => {};
+let loadGettingStarted = () => {};
 let loadFeatures = () => {};
 let loadBrowserJobs = () => {};
 let browserJobTimer = null;
@@ -27,6 +28,8 @@ let lastSearch = null;
 let dashboardCounts = null;
 let checklistEntries = null;
 let loadSequence = 0;
+let gettingStartedSequence = 0;
+const gettingStartedSteps = ['privacy', 'search', 'entry'];
 let mailReadSequence = 0;
 let sharedReadSequence = 0;
 let sharedDraftId = null;
@@ -188,6 +191,13 @@ function setView(user) {
     $('search-results').replaceChildren();
   }
   currentUser = user;
+  gettingStartedSequence++;
+  for (const step of gettingStartedSteps) {
+    $(`getting-started-${step}`).checked = false;
+    $(`getting-started-${step}`).disabled = true;
+  }
+  $('getting-started-retry').hidden = true;
+  message('getting-started-status', user && !recovering ? 'Loading your progress…' : '');
   $('signup-onboarding').hidden = !user || recovering || localStorage.getItem(onboardingKey) !== user.email?.trim().toLowerCase();
   message('account-email', user?.email || '');
   message('account-id', user?.id || '');
@@ -206,7 +216,7 @@ function setView(user) {
   dashboardCounts = null;
   renderStats(null);
   message('entries-status', '');
-  if (user && !recovering) { loadEntries(revision); loadFeatures(revision); handleMailCallback(); }
+  if (user && !recovering) { loadEntries(revision); loadGettingStarted(revision); loadFeatures(revision); handleMailCallback(); }
 }
 setAuthMode(signupMode);
 window.addEventListener('hashchange', setAccountView);
@@ -458,6 +468,58 @@ if (!url || !key) {
       buttons.forEach(button => { button.disabled = false; });
     }
   }
+  loadGettingStarted = async viewRevision => {
+    const userId = currentUser.id, sequence = ++gettingStartedSequence;
+    for (const step of gettingStartedSteps) $(`getting-started-${step}`).disabled = true;
+    $('getting-started-retry').hidden = true;
+    message('getting-started-status', 'Loading your progress…');
+    try {
+      const { data, error } = await supabase.from('pryvate_getting_started')
+        .select('step, completed').eq('user_id', userId);
+      if (viewRevision !== revision || sequence !== gettingStartedSequence) return;
+      if (error) throw error;
+      for (const step of gettingStartedSteps) {
+        $(`getting-started-${step}`).checked = data.some(row => row.step === step && row.completed === true);
+        $(`getting-started-${step}`).disabled = false;
+      }
+      message('getting-started-status', '');
+    } catch {
+      if (viewRevision !== revision || sequence !== gettingStartedSequence) return;
+      message('getting-started-status', 'Could not load your progress. Try again.');
+      $('getting-started-retry').hidden = false;
+    }
+  };
+  $('getting-started-retry').addEventListener('click', () => {
+    if (currentUser && !recovering) loadGettingStarted(revision);
+  });
+  for (const step of gettingStartedSteps) {
+    const checkbox = $(`getting-started-${step}`);
+    checkbox.addEventListener('change', async () => {
+      if (!currentUser || recovering || checkbox.disabled) return;
+      const userId = currentUser.id, viewRevision = revision, completed = checkbox.checked;
+      checkbox.disabled = true;
+      message('getting-started-status', 'Saving progress…');
+      try {
+        const { error } = await supabase.from('pryvate_getting_started')
+          .upsert({ user_id: userId, step, completed }, { onConflict: 'user_id,step' });
+        if (viewRevision !== revision) return;
+        if (error) throw error;
+        message('getting-started-status', 'Progress saved.');
+      } catch {
+        if (viewRevision !== revision) return;
+        checkbox.checked = !completed;
+        message('getting-started-status', 'Could not save your progress. Try again.');
+      } finally {
+        if (viewRevision === revision) checkbox.disabled = false;
+      }
+    });
+  }
+  $('getting-started-onboarding').addEventListener('click', () => {
+    if (!currentUser || recovering) return;
+    $('signup-onboarding').hidden = false;
+    $('signup-onboarding').scrollIntoView();
+    $('onboarding-name').focus();
+  });
   function renderEntries() {
     if (!checklistEntries) return;
     dashboardCounts = countStatuses(checklistEntries);
@@ -1598,11 +1660,18 @@ if (!url || !key) {
     const href = safeUrl(result.url);
     item.append(link(result.title, result.url), text('p', result.snippet));
     if (href) {
-      item.append(text('p', `Website: ${new URL(href).hostname}`));
+      const host = new URL(href).hostname;
+      const domain = result.broker_domain;
+      const listed = typeof domain === 'string' && (host === domain || host.endsWith(`.${domain}`));
+      item.append(text('p', `Website: ${host}`));
+      item.append(text('p', listed ? 'Site on our broker list — verify this is a listing' : 'Other public-web result — not identified as a listed broker'));
+      if (!listed) {
+        list.append(item);
+        return;
+      }
       const review = text('button', 'Review in checklist');
       review.type = 'button'; review.className = 'secondary';
       review.addEventListener('click', () => {
-        const host = new URL(href).hostname;
         $('broker').value = ({ 'spokeo.com': 'Spokeo', 'www.spokeo.com': 'Spokeo',
           'whitepages.com': 'Whitepages', 'www.whitepages.com': 'Whitepages' })[host] || host;
         $('listing').value = href;

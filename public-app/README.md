@@ -15,6 +15,8 @@ are cleared from the form when sent and are not saved to the matching profile. P
 Optional AI
 requests send the supplied text to the configured Ollama instance. Users must explicitly consent.
 Search supports a limited public-web query, a broker-domain query, both together, or a single broker.
+The dashboard defaults to the broker-domain query. Results from other sites are labeled separately
+and do not have a broker checklist review button; users can still add entries manually.
 The broker-domain query filters Tavily's index to the domains in `BROKER_SEARCH_DOMAINS`, including
 UnMask and Information.com. This is a maintained search list, not a guarantee each site is indexed,
 available, or searched; it does not establish an official removal process. Each query returns at most
@@ -96,6 +98,10 @@ verification, an optional name and location can prefill the search form without 
 sending a search; the user must review and consent separately. The browser stores the signup email
 locally until this step is completed or skipped so it only appears for the matching account.
 The signup password-strength estimate runs locally and is advisory; it does not check leaked passwords.
+Getting-started steps are marked by the user and synced to their account; their onboarding questions
+can be reopened from the dashboard. Apply `migrations/20261206-getting-started.sql` after the MFA
+migration and before deploying this dashboard. Run `test/getting-started-rls.sql` in a transaction
+against the new table to verify isolation before enabling it.
 Checklist follow-up dates are saved with the user's entries and shown in the dashboard; they do not
 send notifications. Search, filters, counts and suggested next steps apply to the most recent 200
 entries loaded in the dashboard. For an existing deployment, apply

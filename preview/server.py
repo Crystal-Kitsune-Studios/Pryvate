@@ -108,7 +108,8 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 results=pipbot.search_tavily(query,broker,self.server.tavily_key)
         else: results=pipbot.search(query,broker)
-        candidates=[{'title':pipbot.terminal_text(x['title']),'url':pipbot.terminal_text(x['url']),'snippet':pipbot.terminal_text(x['snippet'])} for x in results[:20]]
+        candidates=[{'title':pipbot.terminal_text(x['title']),'url':pipbot.terminal_text(x['url']),'snippet':pipbot.terminal_text(x['snippet']),
+                     'broker_domain':pipbot.broker_search_domain(x['url'])} for x in results[:20]]
         visible=candidates if data.get('review') is True else [x for x in candidates if pipbot.name_in_title(x['title'],name)]
         notes=[f'{name}: {reason}' for name,reason in results.engine_notes]
         self.send_json(200,{'raw':results.raw_count,'accepted':len(results),'unavailable':results.unavailable,'notes':notes,'results':visible,'review':data.get('review') is True,'optout':broker.optout if broker else None})

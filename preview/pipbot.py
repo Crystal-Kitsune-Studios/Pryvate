@@ -54,6 +54,17 @@ def approved_result(url:str,broker:Broker)->bool:
                 and (host==broker.domain or host.endswith('.'+broker.domain)) and p.port in (None,443))
     except (ValueError,AttributeError): return False
 
+def broker_search_domain(url):
+    try:
+        parts = urlsplit(url)
+        host = (parts.hostname or '').lower().rstrip('.')
+        if parts.scheme.lower() != 'https' or parts.username or parts.password or parts.port not in (None, 443):
+            return None
+        return next((domain for domain in BROKER_SEARCH_DOMAINS
+                     if host == domain or host.endswith('.' + domain)), None)
+    except (ValueError, TypeError, AttributeError):
+        return None
+
 def terminal_text(s):
     # Do not allow untrusted search results to control the terminal.
     return ''.join(c for c in str(s) if not unicodedata.category(c).startswith('C'))

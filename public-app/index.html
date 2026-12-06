@@ -109,6 +109,17 @@
     </section>
     <section id="private" hidden>
       <div class="dashboard-top"><div><p class="eyebrow">YOUR SPACE <span>✦</span> YOUR PACE</p><h1>Your dashboard<span>.</span></h1><p>Your privacy requests, all in one place.</p></div><a class="dashboard-action" href="#checklist">↓ View checklist</a></div>
+      <section id="getting-started" class="card progress-card" aria-labelledby="getting-started-title">
+        <p class="eyebrow">A FEW FIRST STEPS</p><h2 id="getting-started-title">Getting started</h2>
+        <p>Mark each step when you’re ready. Your progress is saved to your account.</p>
+        <ul class="getting-started-list">
+          <li><label class="check"><input id="getting-started-privacy" type="checkbox" disabled> Review the privacy notice</label><a href="https://pryvate.me/privacy.html" target="_blank" rel="noopener noreferrer">Read the privacy notice ↗</a></li>
+          <li><label class="check"><input id="getting-started-search" type="checkbox" disabled> Prepare a search</label><button type="button" class="link" id="getting-started-onboarding">Open onboarding questions</button></li>
+          <li><label class="check"><input id="getting-started-entry" type="checkbox" disabled> Add a checklist entry</label><a href="#checklist">Go to your checklist ↓</a></li>
+        </ul>
+        <p id="getting-started-status" role="status">Loading your progress…</p>
+        <button type="button" id="getting-started-retry" class="secondary" hidden>Retry loading progress</button>
+      </section>
       <section id="signup-onboarding" class="card progress-card" hidden>
         <p class="eyebrow">GETTING STARTED</p><h2>What would you like to look for?</h2>
         <p>Optionally enter a name and location to prepare a search. These answers stay in this page until you review and submit the search; they are not saved to your profile.</p>
@@ -256,14 +267,14 @@
           <label>Street address (optional) <input id="search-address" maxlength="100" autocomplete="off"></label>
           <label>Birth date (optional) <input id="search-birthday" type="date" autocomplete="off"></label>
           <label>Phone number (optional) <input id="search-phone" type="tel" maxlength="100" autocomplete="off"></label>
-          <label>Search scope <select id="search-broker"><option value="web">Public web</option><option value="both">Public web and listed data brokers</option><option value="brokers">Listed data brokers</option><option value="spokeo">Spokeo</option><option value="whitepages">Whitepages</option><option value="truepeoplesearch">TruePeopleSearch</option><option value="fastpeoplesearch">FastPeopleSearch</option><option value="peoplefinders">PeopleFinders</option></select></label>
+          <label>Search scope <select id="search-broker"><option value="brokers">Listed data brokers</option><option value="web">Public web</option><option value="both">Public web and listed data brokers</option><option value="spokeo">Spokeo</option><option value="whitepages">Whitepages</option><option value="truepeoplesearch">TruePeopleSearch</option><option value="fastpeoplesearch">FastPeopleSearch</option><option value="peoplefinders">PeopleFinders</option></select></label>
           <p>Broker search covers a maintained list including UnMask and Information.com, not every broker. Combined search sends two queries to Tavily and uses two search allowances; each query returns at most 20 indexed results. Sites that block access or aren't indexed may not appear.</p>
           <p>All details you enter are sent to Tavily and may be shared with its search partners, which may retain them. Search details are not saved to your profile and are cleared from this form when sent. Results remain visible until the next search or sign-out.</p>
           <label class="check"><input id="search-consent" type="checkbox" required> I am searching for myself or have permission, and consent to sending my search to Tavily.</label>
           <label class="check"><input id="search-sensitive-consent" type="checkbox"> If I entered an address, birth date, or phone number, I consent to sending those details to Tavily and its search partners.</label>
           <button>Search with Pip</button>
         </form>
-        <p>Results are unverified links from third parties. Open them cautiously; more details can narrow results but may also hide matches.</p><p id="search-status" role="status"></p><ul id="search-results"></ul>
+        <p>Results are unverified links from third parties. Public-web results outside our broker list are not identified as brokers. Open links cautiously; more details can narrow results but may also hide matches.</p><p id="search-status" role="status"></p><ul id="search-results"></ul>
         <details><summary>Official opt-out information</summary><p><a href="https://www.spokeo.com/optout" target="_blank" rel="noopener noreferrer">Spokeo</a> · <a href="https://www.whitepages.com/privacy/consumer-rights" target="_blank" rel="noopener noreferrer">Whitepages</a> · <a href="https://www.truepeoplesearch.com/removal" target="_blank" rel="noopener noreferrer">TruePeopleSearch</a> · <a href="https://www.fastpeoplesearch.com/optout" target="_blank" rel="noopener noreferrer">FastPeopleSearch</a> · <a href="https://www.peoplefinders.com/do-not-sell" target="_blank" rel="noopener noreferrer">PeopleFinders</a></p></details>
       </details>
       <details class="card tool-card"><summary><span class="tool-icon peach" aria-hidden="true">✉</span><span>Review an email</span></summary><p>Paste text only, not passwords or verification codes. Pip cannot inspect attachments and cannot guarantee a message is safe.</p>

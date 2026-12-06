@@ -14,6 +14,13 @@ class Opener:
         return Resp(json.dumps(self.payload).encode())
 class TestProviders(unittest.TestCase):
     def setUp(self): self.b=p.BROKERS['spokeo']
+    def test_broker_domain_classification_requires_a_real_listed_host(self):
+        self.assertEqual(p.broker_search_domain('https://www.information.com/person'), 'information.com')
+        self.assertIsNone(p.broker_search_domain('https://linkedin.com/person'))
+        self.assertIsNone(p.broker_search_domain('https://spokeo.com.evil.test/person'))
+        self.assertIsNone(p.broker_search_domain('https://spokeo.com@evil.test/person'))
+        self.assertIsNone(p.broker_search_domain('http://spokeo.com/person'))
+        self.assertIsNone(p.broker_search_domain('https://spokeo.com:8443/person'))
     def test_tavily_api_and_allowlist(self):
         op=Opener({'results':[{'url':'https://www.spokeo.com/x','title':'Jane Doe'}, {'url':'https://example.test/x','title':'Unrelated'}]})
         result=p.search_tavily('site:spokeo.com "Jane Doe"',self.b,'fake-token',op)

@@ -88,6 +88,17 @@ class WeeklySearchTests(unittest.TestCase):
         self.assertEqual(self.worker.run_once()['checked'], 0)
         self.assertFalse(self.worker.status(self.user)['enabled'])
 
+    def test_existing_weekly_results_are_classified_when_read(self):
+        self.worker.enable(self.user, True, self.profile)
+        self.worker.search = lambda *_: [
+            {'title': 'Broker', 'url': 'https://spokeo.com/person', 'snippet': ''},
+            {'title': 'Other', 'url': 'https://linkedin.com/person', 'snippet': ''},
+        ]
+        self.now += timedelta(days=7)
+        self.worker.run_once()
+        self.assertEqual([item['broker_domain'] for item in self.worker.status(self.user)['results']],
+                         ['spokeo.com', None])
+
     def test_cancellation_waits_for_inflight_search_without_blocking_other_users(self):
         self.worker.enable(self.user, True, self.profile)
         self.now += timedelta(days=7)

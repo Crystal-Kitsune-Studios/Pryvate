@@ -39,7 +39,7 @@ function setup(search = '', initialEntries = [], options = {}) {
       if (this.id === 'search-form') {
         for (const id of ['search-name', 'search-place', 'search-state', 'search-address', 'search-birthday', 'search-phone']) document.getElementById(id).value = '';
         for (const id of ['search-consent', 'search-sensitive-consent']) document.getElementById(id).checked = false;
-        document.getElementById('search-broker').value = 'web';
+        document.getElementById('search-broker').value = 'brokers';
       }
       if (this.id === 'signup-onboarding-form') {
         for (const id of ['onboarding-name', 'onboarding-city', 'onboarding-state']) document.getElementById(id).value = '';
@@ -54,6 +54,8 @@ function setup(search = '', initialEntries = [], options = {}) {
     createTextNode(value) { return value; },
   };
   const calls = [];
+  const gettingStartedRows = options.gettingStartedRows || [];
+  let gettingStartedError = null;
   let clientOptions;
   let authChange;
   let updateError = null;
@@ -71,7 +73,24 @@ function setup(search = '', initialEntries = [], options = {}) {
       async signInWithPassword(credentials) { calls.push(['signin', credentials]); return { error: null }; },
       async updateUser(credentials) { calls.push(['update', credentials]); return { error: updateError }; },
     },
-    from() {
+    from(table) {
+      if (table === 'pryvate_getting_started') {
+        return {
+          select() {
+            return { async eq(_column, userId) {
+              if (options.gettingStartedRead) return options.gettingStartedRead(userId);
+              return { data: gettingStartedRows.filter(row => row.user_id === userId).map(row => ({ ...row })), error: null };
+            } };
+          },
+          async upsert(value) {
+            if (gettingStartedError) return { error: gettingStartedError };
+            const existing = gettingStartedRows.find(row => row.user_id === value.user_id && row.step === value.step);
+            if (existing) existing.completed = value.completed;
+            else gettingStartedRows.push({ ...value });
+            return { error: null };
+          },
+        };
+      }
       let action, values, id;
       return {
         select() { return this; }, order() { return this; },
@@ -126,7 +145,7 @@ function setup(search = '', initialEntries = [], options = {}) {
   });
   const get = id => document.getElementById(id);
   return {
-    get, calls, rows, location, storage, localData, clientOptions,
+    get, calls, rows, gettingStartedRows, location, storage, localData, clientOptions,
     async authChange(event, session) {
       activeUser = session?.user || null;
       authChange(event, session && { access_token: 'session-token', ...session });
@@ -134,6 +153,7 @@ function setup(search = '', initialEntries = [], options = {}) {
     },
     setHash(hash) { location.hash = hash; hashChange(); },
     setUpdateError(error) { updateError = error; },
+    setGettingStartedError(error) { gettingStartedError = error; },
     async submit(id) { await get(id).handlers.submit({ preventDefault() {}, currentTarget: get(id) }); await new Promise(resolve => setImmediate(resolve)); },
   };
 }
@@ -240,6 +260,69 @@ test('combined search keeps partial results and reports a failed scope', async (
     assert.match(ui.get('search-status').textContent, /incomplete/);
 });
 
+test('existing users can reopen onboarding and save account-specific getting-started progress', async () => {
+  const rows = [{ user_id: 'a', step: 'privacy', completed: true }];
+  const ui = setup('', [], { gettingStartedRows: rows });
+  await ui.authChange('SIGNED_IN', { user: { id: 'a', email: 'a@example.test' } });
+  assert.equal(ui.get('getting-started-privacy').checked, true);
+  assert.equal(ui.get('getting-started-search').checked, false);
+  ui.get('getting-started-onboarding').handlers.click();
+  assert.equal(ui.get('signup-onboarding').hidden, false);
+  assert.equal(ui.get('onboarding-name').focused, true);
+  const search = ui.get('getting-started-search');
+  search.checked = true;
+  await search.handlers.change();
+  assert.equal(rows.find(row => row.user_id === 'a' && row.step === 'search').completed, true);
+  await ui.authChange('SIGNED_IN', { user: { id: 'b', email: 'b@example.test' } });
+  assert.equal(ui.get('getting-started-privacy').checked, false);
+  assert.equal(ui.get('getting-started-search').checked, false);
+  await ui.authChange('SIGNED_IN', { user: { id: 'a', email: 'a@example.test' } });
+  assert.equal(ui.get('getting-started-search').checked, true);
+});
+
+test('getting-started write failures revert the checkbox and report the failure', async () => {
+  const ui = setup();
+  await ui.authChange('SIGNED_IN', { user: { id: 'a', email: 'a@example.test' } });
+  ui.setGettingStartedError({ message: 'unavailable' });
+  const checkbox = ui.get('getting-started-entry');
+  checkbox.checked = true;
+  await checkbox.handlers.change();
+  assert.equal(checkbox.checked, false);
+  assert.equal(checkbox.disabled, false);
+  assert.match(ui.get('getting-started-status').textContent, /could not save/i);
+  assert.equal(ui.gettingStartedRows.length, 0);
+});
+
+test('getting-started read failures disable editing and offer retry', async () => {
+  let fail = true;
+  const ui = setup('', [], {
+    gettingStartedRead: async () => fail ? { data: null, error: { message: 'unavailable' } } : { data: [], error: null },
+  });
+  await ui.authChange('SIGNED_IN', { user: { id: 'a', email: 'a@example.test' } });
+  assert.equal(ui.get('getting-started-entry').disabled, true);
+  assert.equal(ui.get('getting-started-retry').hidden, false);
+  fail = false;
+  ui.get('getting-started-retry').handlers.click();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(ui.get('getting-started-entry').disabled, false);
+  assert.equal(ui.get('getting-started-retry').hidden, true);
+});
+
+test('a late progress read cannot expose another account’s checklist', async () => {
+  let resolveA;
+  const ui = setup('', [], {
+    gettingStartedRead: userId => userId === 'a'
+      ? new Promise(resolve => { resolveA = resolve; })
+      : Promise.resolve({ data: [], error: null }),
+  });
+  await ui.authChange('SIGNED_IN', { user: { id: 'a', email: 'a@example.test' } });
+  await ui.authChange('SIGNED_IN', { user: { id: 'b', email: 'b@example.test' } });
+  resolveA({ data: [{ step: 'privacy', completed: true }], error: null });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(ui.get('getting-started-privacy').checked, false);
+  assert.equal(ui.get('getting-started-privacy').disabled, false);
+});
+
 test('combined search deduplicates results from both scopes', async () => {
   const ui = setup('', [], {
     fetch: async (_path, request) => ({ ok: true, headers: { get: () => 'application/json' },
@@ -282,13 +365,17 @@ test('breach results and entered address are cleared on sign-out', async () => {
   assert.equal(ui.get('breach-card').hidden, true);
 });
 
-test('public search requires consent for sensitive fields and offers manual checklist review', async () => {
+test('public search requires consent and distinguishes listed brokers from other sites', async () => {
   const calls = [];
   const ui = setup('', [], {
     fetch: async (path, request) => {
       calls.push([path, JSON.parse(request.body)]);
       return { ok: true, headers: { get: () => 'application/json' },
-        async json() { return { results: [{ title: 'Possible match', url: 'https://example.test/person', snippet: 'Unverified' }] }; } };
+        async json() { return { results: [
+          { title: 'Other site', url: 'https://linkedin.com/person', snippet: 'Unverified', broker_domain: null },
+          { title: 'Possible listing', url: 'https://www.spokeo.com/person', snippet: 'Unverified', broker_domain: 'spokeo.com' },
+          { title: 'Lookalike', url: 'https://spokeo.com.evil.test/person', snippet: '', broker_domain: 'spokeo.com' },
+        ] }; } };
     },
   });
   await ui.authChange('SIGNED_IN', { user: { id: 'alice' } });
@@ -298,6 +385,7 @@ test('public search requires consent for sensitive fields and offers manual chec
   ui.get('search-address').value = '123 Example St';
   ui.get('search-birthday').value = '1990-01-02';
   ui.get('search-phone').value = '555-0100';
+  ui.get('search-broker').value = 'web';
   ui.get('search-consent').checked = true;
   await ui.submit('search-form');
   assert.equal(calls.length, 0);
@@ -312,9 +400,14 @@ test('public search requires consent for sensitive fields and offers manual chec
   assert.equal(ui.get('search-phone').value, '');
   assert.equal(ui.get('search-consent').checked, false);
   const row = ui.get('search-results').children[0];
-  row.children.find(child => child.textContent === 'Review in checklist').handlers.click();
-  assert.equal(ui.get('broker').value, 'example.test');
-  assert.equal(ui.get('listing').value, 'https://example.test/person');
+  assert.ok(row.children.some(child => child.textContent.includes('Other public-web result')));
+  assert.equal(row.children.some(child => child.textContent === 'Review in checklist'), false);
+  const brokerRow = ui.get('search-results').children[1];
+  assert.ok(brokerRow.children.some(child => child.textContent.includes('Site on our broker list')));
+  brokerRow.children.find(child => child.textContent === 'Review in checklist').handlers.click();
+  assert.equal(ui.get('broker').value, 'Spokeo');
+  assert.equal(ui.get('listing').value, 'https://www.spokeo.com/person');
+  assert.equal(ui.get('search-results').children[2].children.some(child => child.textContent === 'Review in checklist'), false);
   assert.equal(ui.get('optout').value, '');
   assert.equal(ui.rows.length, 0);
   assert.match(ui.get('entries-status').textContent, /Verify/);
