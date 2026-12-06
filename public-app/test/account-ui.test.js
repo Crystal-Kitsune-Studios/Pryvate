@@ -6,6 +6,7 @@ import { filterEntries, nextStep } from '../src/checklist-view.js';
 import { countStatuses, checklistStats } from '../src/checklist-stats.js';
 import { rejectImplicitCallback } from '../src/auth-callback.js';
 import { spokeoListingUrl } from '../src/urls.js';
+import zxcvbn from 'zxcvbn';
 
 function setup(search = '', initialEntries = [], options = {}) {
   const elements = new Map();
@@ -39,6 +40,9 @@ function setup(search = '', initialEntries = [], options = {}) {
         for (const id of ['search-name', 'search-place', 'search-state', 'search-address', 'search-birthday', 'search-phone']) document.getElementById(id).value = '';
         for (const id of ['search-consent', 'search-sensitive-consent']) document.getElementById(id).checked = false;
         document.getElementById('search-broker').value = 'web';
+      }
+      if (this.id === 'signup-onboarding-form') {
+        for (const id of ['onboarding-name', 'onboarding-city', 'onboarding-state']) document.getElementById(id).value = '';
       }
     }
     setAttribute(name, value) { this.attributes[name] = value; }
@@ -92,6 +96,9 @@ function setup(search = '', initialEntries = [], options = {}) {
   const storage = new Map(Object.entries(options.storage || {}));
   const sessionStorage = { getItem: key => storage.get(key) || null, setItem: (key, value) => storage.set(key, value),
     removeItem: key => storage.delete(key) };
+  const localData = new Map(Object.entries(options.localStorage || {}));
+  const localStorage = { getItem: key => localData.get(key) ?? null, setItem: (key, value) => localData.set(key, value),
+    removeItem: key => localData.delete(key) };
   const history = { replaceState(_state, _title, value) {
     const updated = new URL(value, location.origin);
     location.pathname = updated.pathname; location.search = updated.search; location.hash = updated.hash;
@@ -100,9 +107,10 @@ function setup(search = '', initialEntries = [], options = {}) {
   const window = { addEventListener(name, fn) { if (name === 'hashchange') hashChange = fn; } };
   const source = readFileSync(new URL('../src/main.js', import.meta.url), 'utf8')
     .replace(/^import .*;\n/gm, '')
+    .replace("import('zxcvbn')", 'loadPasswordEstimator()')
     .replaceAll('import.meta.env.', 'env.');
   vm.runInNewContext(source, {
-    document, window, location, history, sessionStorage, URL, URLSearchParams,
+    document, window, location, history, sessionStorage, localStorage, URL, URLSearchParams,
     setTimeout: options.setTimeout || (fn => fn()), clearTimeout: () => {},
     fetch: (path, request) => {
       if (path === '/api/features' && !options.featureFetch) {
@@ -114,10 +122,11 @@ function setup(search = '', initialEntries = [], options = {}) {
     env: { VITE_SUPABASE_URL: 'https://example.test', VITE_SUPABASE_PUBLISHABLE_KEY: 'public' },
     createClient: (_url, _key, options) => { clientOptions = options; return supabase; }, safeUrl: value => value, spokeoListingUrl,
     countStatuses, checklistStats, filterEntries, nextStep, rejectImplicitCallback, confirm: () => true,
+    loadPasswordEstimator: options.loadPasswordEstimator || (() => Promise.resolve({ default: zxcvbn })),
   });
   const get = id => document.getElementById(id);
   return {
-    get, calls, rows, location, storage, clientOptions,
+    get, calls, rows, location, storage, localData, clientOptions,
     async authChange(event, session) {
       activeUser = session?.user || null;
       authChange(event, session && { access_token: 'session-token', ...session });
@@ -135,16 +144,77 @@ test('signup link selects signup and the toggle returns to sign in', async () =>
   assert.equal(ui.get('password').autocomplete, 'new-password');
   ui.get('email').value = 'person@example.test';
   ui.get('password').value = 'example-password';
+  ui.get('password-confirm').value = 'different';
+  await ui.submit('auth-form');
+  assert.equal(ui.calls.length, 0);
+  assert.match(ui.get('auth-status').textContent, /do not match/);
+  ui.get('password-confirm').value = 'example-password';
   await ui.submit('auth-form');
   assert.equal(ui.calls[0][0], 'signup');
-  assert.match(ui.get('auth-status').textContent, /same browser/);
-  ui.get('signup').handlers.click();
+  assert.equal(ui.get('auth-title').textContent, 'Verify your email');
+  assert.equal(ui.get('signup-verification').hidden, false);
+  ui.get('verification-signin').handlers.click();
   assert.equal(ui.get('auth-submit').textContent, 'Sign in');
   ui.get('password').value = 'example-password';
   await ui.submit('auth-form');
   assert.equal(ui.calls[1][0], 'signin');
 });
 
+test('signup strength estimate stays local, identifies common passwords and clears when switching modes', async () => {
+  const ui = setup('?signup=1');
+  ui.get('password').value = 'Password123!';
+  await ui.get('password').handlers.input();
+  assert.equal(ui.get('password-strength').hidden, false);
+  assert.ok(['Very weak', 'Weak'].includes(ui.get('password-strength-status').textContent));
+  assert.equal(ui.calls.length, 0);
+  ui.get('signup').handlers.click();
+  assert.equal(ui.get('password-strength').hidden, true);
+  assert.equal(ui.get('password-strength-status').textContent, '');
+});
+
+test('a late password estimate cannot restore a cleared password', async () => {
+  let resolveEstimator;
+  const ui = setup('?signup=1', [], {
+    loadPasswordEstimator: () => new Promise(resolve => { resolveEstimator = resolve; }),
+  });
+  ui.get('password').value = 'Password123!';
+  const pending = ui.get('password').handlers.input();
+  ui.get('password').value = '';
+  await ui.get('password').handlers.input();
+  resolveEstimator({ default: zxcvbn });
+  await pending;
+  assert.equal(ui.get('password-strength').hidden, true);
+  assert.equal(ui.get('password-strength-status').textContent, '');
+});
+
+test('signup onboarding is account-bound and prepares a search without sending it', async () => {
+  const ui = setup('', [], { localStorage: { 'pryvate-signup-onboarding': 'person@example.test' } });
+  await ui.authChange('SIGNED_IN', { user: { id: 'other', email: 'other@example.test' } });
+  assert.equal(ui.get('signup-onboarding').hidden, true);
+  await ui.authChange('SIGNED_IN', { user: { id: 'person', email: 'person@example.test' } });
+  assert.equal(ui.get('signup-onboarding').hidden, false);
+  ui.get('onboarding-name').value = 'Example Person';
+  ui.get('onboarding-city').value = 'Example City';
+  ui.get('onboarding-state').value = 'IL';
+  await ui.submit('signup-onboarding-form');
+  assert.equal(ui.get('search-name').value, 'Example Person');
+  assert.equal(ui.get('search-place').value, 'Example City');
+  assert.equal(ui.get('search-state').value, 'IL');
+  assert.equal(ui.get('search-tool').open, true);
+  assert.equal(ui.get('signup-onboarding').hidden, true);
+  assert.equal(ui.localData.has('pryvate-signup-onboarding'), false);
+  assert.equal(ui.calls.length, 0);
+});
+
+test('signup onboarding can be skipped without saving search details', async () => {
+  const ui = setup('', [], { localStorage: { 'pryvate-signup-onboarding': 'person@example.test' } });
+  await ui.authChange('SIGNED_IN', { user: { id: 'person', email: 'person@example.test' } });
+  ui.get('onboarding-name').value = 'Example Person';
+  ui.get('onboarding-skip').handlers.click();
+  assert.equal(ui.get('onboarding-name').value, '');
+  assert.equal(ui.get('search-name').value, '');
+  assert.equal(ui.localData.has('pryvate-signup-onboarding'), false);
+});
 test('combined search keeps partial results and reports a failed scope', async () => {
     const calls = [];
     const ui = setup('', [], {

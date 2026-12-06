@@ -37,6 +37,7 @@ let featureSequence = 0;
 const pendingEntries = new Set();
 const dateDrafts = new Map();
 let signupMode = new URLSearchParams(location.search).get('signup') === '1';
+const onboardingKey = 'pryvate-signup-onboarding';
 let mailCallback = null;
 if (location.hash.startsWith('#mail-callback?')) {
   mailCallback = new URLSearchParams(location.hash.slice('#mail-callback?'.length));
@@ -45,6 +46,32 @@ if (location.hash.startsWith('#mail-callback?')) {
 let handleMailCallback = () => {};
 
 function message(id, text) { $(id).textContent = text; }
+let passwordEstimator = null;
+async function updatePasswordStrength() {
+  const password = $('password').value;
+  const email = $('email').value.trim();
+  $('password-strength').hidden = !signupMode || !password;
+  if (!signupMode || !password) {
+    $('password-strength-bar').value = 0;
+    message('password-strength-status', '');
+    return;
+  }
+  $('password-strength-bar').value = 0;
+  message('password-strength-status', 'Checking…');
+  try {
+    passwordEstimator ||= import('zxcvbn').then(module => module.default);
+    const estimate = await passwordEstimator;
+    if (!signupMode || $('password').value !== password || $('email').value.trim() !== email) return;
+    const result = estimate(password, email ? [email, email.split('@')[0]] : []);
+    $('password-strength-bar').value = result.score + 1;
+    message('password-strength-status', ['Very weak', 'Weak', 'Fair', 'Good', 'Strong'][result.score]);
+  } catch {
+    passwordEstimator = null;
+    if (!signupMode || $('password').value !== password || $('email').value.trim() !== email) return;
+    $('password-strength-bar').value = 0;
+    message('password-strength-status', 'Password strength estimate unavailable.');
+  }
+}
 function setAuthMode(signup) {
   signupMode = signup;
   message('auth-title', signup ? 'Create your account' : 'Welcome to Pryvate');
@@ -52,7 +79,14 @@ function setAuthMode(signup) {
   message('auth-submit', signup ? 'Create account' : 'Sign in');
   message('signup', signup ? 'Already have an account? Sign in' : 'Create account');
   $('password').autocomplete = signup ? 'new-password' : 'current-password';
+  $('password-confirm-label').hidden = !signup;
+  $('password-confirm').required = signup;
+  $('password-confirm').value = '';
+  $('auth-form').hidden = false;
+  $('signup-verification').hidden = true;
+  $('reset').hidden = signup;
   message('auth-status', '');
+  updatePasswordStrength();
 }
 function setAccountView() {
   const active = !!currentUser && !recovering;
@@ -90,6 +124,7 @@ function setView(user) {
   viewRecovering = recovering;
   if (identityChanged) {
     lastSearch = null; dashboardCounts = null;
+    $('signup-onboarding-form').reset();
     dateDrafts.clear();
     $('checklist-search').value = '';
     $('checklist-filter').value = 'all';
@@ -153,6 +188,7 @@ function setView(user) {
     $('search-results').replaceChildren();
   }
   currentUser = user;
+  $('signup-onboarding').hidden = !user || recovering || localStorage.getItem(onboardingKey) !== user.email?.trim().toLowerCase();
   message('account-email', user?.email || '');
   message('account-id', user?.id || '');
   $('auth').hidden = !!user || recovering;
@@ -570,19 +606,60 @@ if (!url || !key) {
   }
   $('auth-form').addEventListener('submit', event => {
     event.preventDefault();
+    if (signupMode && $('password').value !== $('password-confirm').value) {
+      message('auth-status', 'Passwords do not match.');
+      return;
+    }
     authRequest(async token => {
       const creating = signupMode;
       message('auth-status', creating ? 'Creating account…' : 'Signing in…');
       const credentials = { email: $('email').value.trim(), password: $('password').value };
-      const { error } = creating
-        ? await supabase.auth.signUp({ ...credentials, options: { emailRedirectTo: location.origin + '/', captchaToken: token || undefined } })
-        : await supabase.auth.signInWithPassword({ ...credentials, options: { captchaToken: token || undefined } });
+      if (creating) localStorage.setItem(onboardingKey, credentials.email.toLowerCase());
+      let result;
+      try {
+        result = creating
+          ? await supabase.auth.signUp({ ...credentials, options: { emailRedirectTo: location.origin + '/', captchaToken: token || undefined } })
+          : await supabase.auth.signInWithPassword({ ...credentials, options: { captchaToken: token || undefined } });
+      } catch (error) {
+        if (creating) localStorage.removeItem(onboardingKey);
+        throw error;
+      }
+      const { error } = result;
       $('password').value = '';
-      message('auth-status', error ? error.message : creating ? 'If the account can be created, open the confirmation link in this same browser.' : '');
+      $('password-confirm').value = '';
+      updatePasswordStrength();
+      if (error && creating) localStorage.removeItem(onboardingKey);
+      if (!error && creating) {
+        message('auth-title', 'Verify your email');
+        message('auth-description', '');
+        $('auth-form').hidden = true;
+        $('signup-verification').hidden = false;
+      }
+      message('auth-status', error ? error.message : '');
     });
   });
   $('auth-form').addEventListener('input', () => message('auth-status', ''));
+  $('password').addEventListener('input', updatePasswordStrength);
+  $('email').addEventListener('input', updatePasswordStrength);
   $('signup').addEventListener('click', () => setAuthMode(!signupMode));
+  $('verification-signin').addEventListener('click', () => setAuthMode(false));
+  $('signup-onboarding-form').addEventListener('submit', event => {
+    event.preventDefault();
+    $('search-name').value = $('onboarding-name').value.trim();
+    $('search-place').value = $('onboarding-city').value.trim();
+    $('search-state').value = $('onboarding-state').value.trim();
+    $('signup-onboarding-form').reset();
+    localStorage.removeItem(onboardingKey);
+    $('signup-onboarding').hidden = true;
+    $('search-tool').open = true;
+    $('search-tool').scrollIntoView();
+    $('search-name').focus();
+  });
+  $('onboarding-skip').addEventListener('click', () => {
+    $('signup-onboarding-form').reset();
+    localStorage.removeItem(onboardingKey);
+    $('signup-onboarding').hidden = true;
+  });
   $('reset').addEventListener('click', () => {
     message('auth-status', '');
     if (!$('email').reportValidity()) return;

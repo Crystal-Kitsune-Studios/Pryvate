@@ -53,6 +53,8 @@ button span { margin-left: .5rem; }
 .link:hover { background: none; color: #ece5ff; }
 .actions { display: flex; gap: .6rem; align-items: center; flex-wrap: wrap; }
 .actions select { width: auto; }
+#password-strength progress { width: 100%; height: .6rem; accent-color: #cdbdff; }
+#password-strength p { margin: .25rem 0 0; font-size: .75rem; }
 .check { display: flex; align-items: flex-start; line-height: 1.55; color: #bcb2c3; font-weight: 400; }
 .check input { flex: 0 0 auto; width: auto; margin: .25rem .25rem 0 0; accent-color: #cdbdff; }
 pre { white-space: pre-wrap; overflow-wrap: anywhere; color: #e3dae5; font: inherit; }

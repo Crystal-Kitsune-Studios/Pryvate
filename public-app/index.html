@@ -20,11 +20,23 @@
       <form id="auth-form">
         <label>Email <input id="email" type="email" required autocomplete="email" maxlength="254"></label>
         <label>Password <input id="password" type="password" required autocomplete="current-password" minlength="8" maxlength="128"></label>
+        <div id="password-strength" hidden>
+          <label for="password-strength-bar">Password strength estimate</label>
+          <progress id="password-strength-bar" max="5" value="0"></progress>
+          <p id="password-strength-status" role="status"></p>
+          <p>Use a unique password. This estimate does not check for leaked passwords.</p>
+        </div>
+        <label id="password-confirm-label" hidden>Confirm password <input id="password-confirm" type="password" autocomplete="new-password" minlength="8" maxlength="128"></label>
         <p>New passwords need at least 8 characters, including lowercase and uppercase letters, a number, and a symbol.</p>
         <div id="auth-captcha" aria-label="Account security verification"></div>
         <div class="actions"><button type="submit" id="auth-submit">Sign in</button><button type="button" class="secondary" id="signup">Create account</button></div>
         <button type="button" class="link" id="reset">Forgot password?</button>
-      </form><p id="auth-status" role="status"></p>
+      </form>
+      <div id="signup-verification" hidden>
+        <p>If an account can be created, check your email for a verification link. Open it in the same browser and device to continue.</p>
+        <button type="button" class="secondary" id="verification-signin">Back to sign in</button>
+      </div>
+      <p id="auth-status" role="status"></p>
     </section>
     <section id="mfa-auth" class="card" hidden>
       <h2>Verify your sign-in</h2>
@@ -97,6 +109,16 @@
     </section>
     <section id="private" hidden>
       <div class="dashboard-top"><div><p class="eyebrow">YOUR SPACE <span>✦</span> YOUR PACE</p><h1>Your dashboard<span>.</span></h1><p>Your privacy requests, all in one place.</p></div><a class="dashboard-action" href="#checklist">↓ View checklist</a></div>
+      <section id="signup-onboarding" class="card progress-card" hidden>
+        <p class="eyebrow">GETTING STARTED</p><h2>What would you like to look for?</h2>
+        <p>Optionally enter a name and location to prepare a search. These answers stay in this page until you review and submit the search; they are not saved to your profile.</p>
+        <form id="signup-onboarding-form">
+          <label>Name <input id="onboarding-name" maxlength="100" required autocomplete="off"></label>
+          <label>City (optional) <input id="onboarding-city" maxlength="100" autocomplete="off"></label>
+          <label>State (optional) <input id="onboarding-state" maxlength="100" autocomplete="off"></label>
+          <div class="actions"><button type="submit">Review search</button><button type="button" class="secondary" id="onboarding-skip">Skip for now</button></div>
+        </form>
+      </section>
       <section class="card progress-card" aria-labelledby="progress-title">
         <div class="card-heading"><div><p class="eyebrow">YOUR PROGRESS</p><h2 id="progress-title">Your requests at a glance</h2></div><span class="card-symbol" aria-hidden="true">◈</span></div>
         <p>Based on your own status updates for the most recent 200 checklist entries. “Removed” means you marked it removed, not that Pip verified it.</p>

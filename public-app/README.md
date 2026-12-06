@@ -91,6 +91,11 @@ For public signups and password resets, configure a custom SMTP sender in Supaba
 is restricted to project team addresses and is not suitable for production.
 The main site's account links open `/?signup=1` for the create-account view. Signed-in users can
 open Account to see their email, change their password, or find the account-deletion contact.
+Signup asks users to confirm their password and then directs them to verify their email. After
+verification, an optional name and location can prefill the search form without saving a profile or
+sending a search; the user must review and consent separately. The browser stores the signup email
+locally until this step is completed or skipped so it only appears for the matching account.
+The signup password-strength estimate runs locally and is advisory; it does not check leaked passwords.
 Checklist follow-up dates are saved with the user's entries and shown in the dashboard; they do not
 send notifications. Search, filters, counts and suggested next steps apply to the most recent 200
 entries loaded in the dashboard. For an existing deployment, apply
