@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Authenticated public Pip API. Bind locally behind a separately secured HTTPS proxy."""
-import json
+import base64
 import hmac
+import json
 import os
 import re
 import sqlite3
@@ -42,6 +43,44 @@ class QuotaUnavailable(Exception):
     pass
 
 
+class AccountActivity:
+    """Coordinate authenticated requests with a deletion in this API process."""
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.active = {}
+        self.deleting = set()
+        self.sealed = set()
+
+    def enter(self, user):
+        with self.lock:
+            if user in self.deleting or user in self.sealed:
+                return False
+            self.active[user] = self.active.get(user, 0) + 1
+            return True
+
+    def leave(self, user):
+        with self.lock:
+            count = self.active[user] - 1
+            if count:
+                self.active[user] = count
+            else:
+                del self.active[user]
+
+    def begin_deletion(self, user):
+        with self.lock:
+            if user in self.deleting or user in self.sealed or self.active.get(user, 0):
+                return False
+            self.deleting.add(user)
+            return True
+
+    def end_deletion(self, user, *, seal):
+        with self.lock:
+            if seal:
+                self.sealed.add(user)
+            self.deleting.remove(user)
+
+
 class DailyQuota:
     def __init__(self, path):
         self.path = str(path)
@@ -69,6 +108,12 @@ class DailyQuota:
                 return True
         except sqlite3.Error as exc:
             raise QuotaUnavailable('Usage tracking is unavailable.') from exc
+
+    def delete_for_user(self, user):
+        with closing(sqlite3.connect(self.path, timeout=2)) as db:
+            db.execute('PRAGMA secure_delete = ON')
+            db.execute('DELETE FROM usage WHERE user_id = ?', (user,))
+            db.commit()
 
 
 class AIJobs:
@@ -120,6 +165,15 @@ class AIJobs:
             if not job or job['user'] != user:
                 return None
             return job.copy()
+
+    def delete_for_user(self, user):
+        """Remove results only after workers finish; callers must block new jobs."""
+        with self.lock:
+            if any(job['user'] == user and job['state'] == 'pending' for job in self.jobs.values()):
+                return False
+            for job_id in [key for key, job in self.jobs.items() if job['user'] == user]:
+                del self.jobs[job_id]
+            return True
 
 
 class JobHandler(preview.Handler):
@@ -175,6 +229,37 @@ def verify_user(project, key, token, opener=None):
     if not isinstance(authorized, bool):
         raise AuthUnavailable('Authentication service returned an invalid response.')
     return user_id if authorized else None
+
+
+def verify_fresh_deletion_user(project, key, token, opener=None, now=None):
+    """Verify the token with Supabase before examining its authentication history."""
+    user_id = verify_user(project, key, token, opener)
+    if not user_id:
+        return None
+    try:
+        parts = token.split('.')
+        if len(parts) != 3 or not all(parts):
+            return None
+        payload = parts[1] + '=' * (-len(parts[1]) % 4)
+        claims = json.loads(base64.b64decode(payload, altchars=b'-_', validate=True))
+        if not isinstance(claims, dict) or claims.get('sub') != user_id:
+            return None
+        methods = claims.get('amr')
+        if not isinstance(methods, list) or claims.get('aal') not in ('aal1', 'aal2'):
+            return None
+        timestamp = time.time() if now is None else now
+
+        def recent(method):
+            return any(isinstance(item, dict) and item.get('method') == method
+                       and type(item.get('timestamp')) is int
+                       and timestamp - 300 <= item['timestamp'] <= timestamp + 30
+                       for item in methods)
+
+        if not recent('password') or (claims['aal'] == 'aal2' and not recent('totp')):
+            return None
+        return user_id
+    except (ValueError, UnicodeError, TypeError):
+        return None
 
 
 def owns_checklist(project, key, token, checklist_id, opener=None):
@@ -314,6 +399,10 @@ class PublicServer(ThreadingHTTPServer):
         self.get_shared_entry = get_shared_entry
         self.verify_checklist = verify_checklist
         self.jobs = AIJobs()
+        self.account_activity = AccountActivity()
+        self.account_deletion = None
+        self.deletion_users = frozenset()
+        self.verify_deletion = verify_fresh_deletion_user
         self.browser_jobs = browser_jobs
         self.worker_token = worker_token
         self.browser_users = frozenset(browser_users)
@@ -356,6 +445,61 @@ class PublicServer(ThreadingHTTPServer):
 
 
 class Handler(preview.Handler):
+    def delete_account(self):
+        if not self.server.account_deletion:
+            return self.send_json(404, {'error': 'Account deletion is not available. Contact support.'})
+        if self.headers.get('Origin') != self.server.origin:
+            return self.send_json(403, {'error': 'Invalid origin.'})
+        if self.headers.get('Content-Type', '').split(';')[0].strip().lower() != 'application/json':
+            return self.send_json(415, {'error': 'JSON required.'})
+        authorization = self.headers.get('Authorization', '')
+        if not authorization.startswith('Bearer '):
+            return self.send_json(401, {'error': 'Sign in again before deleting your account.'})
+        try:
+            length = int(self.headers.get('Content-Length', '-1'))
+            if length < 0 or length > 1024:
+                return self.send_json(413, {'error': 'Input is too large.'})
+            data = json.loads(self.rfile.read(length).decode('utf-8'))
+            if data != {'confirm': 'DELETE'}:
+                raise ValueError()
+        except (ValueError, UnicodeError, OSError):
+            return self.send_json(400, {'error': 'Confirm permanent deletion to continue.'})
+        if not SLOTS.acquire(blocking=False):
+            return self.send_json(429, {'error': 'Pip is busy; please wait.'})
+        user = None
+        started = False
+        seal = False
+        try:
+            try:
+                user = self.server.verify_deletion(self.server.project, self.server.key, authorization[7:])
+            except AuthUnavailable:
+                return self.send_json(503, {'error': 'Authentication service is unavailable.'})
+            if not user:
+                return self.send_json(401, {'error': 'Sign in again and verify your authenticator before deleting.'})
+            if user not in self.server.deletion_users:
+                return self.send_json(403, {'error': 'Self-service deletion is not available for this account. Contact support.'})
+            if not self.server.allow(user):
+                return self.send_json(429, {'error': 'Too many requests; please wait a minute.'})
+            if not self.server.account_activity.begin_deletion(user):
+                return self.send_json(409, {'error': 'Wait for active requests to finish or contact support.'})
+            started = True
+            seal = True
+            from account_deletion import DeletionBusy, DeletionUncertain
+            try:
+                self.server.account_deletion.delete(user)
+            except DeletionBusy as exc:
+                seal = False
+                return self.send_json(409, {'error': str(exc)})
+            except (DeletionUncertain, sqlite3.Error, OSError, ValueError, InvalidTag):
+                seal = True
+                print('Account deletion needs operator review; details omitted.', file=sys.stderr)
+                return self.send_json(503, {'error': 'Deletion could not be completed or confirmed. Contact support.'})
+            return self.send_json(200, {'deleted': True})
+        finally:
+            if started:
+                self.server.account_activity.end_deletion(user, seal=seal)
+            SLOTS.release()
+
     def private_worker_post(self):
         if not self.server.private_browser_jobs or not self.server.private_worker_token:
             return self.send_json(404, {'error': 'Not found.'})
@@ -381,19 +525,22 @@ class Handler(preview.Handler):
                 if not takeovers:
                     return self.send_json(404, {'error': 'Takeover is not enabled.'})
                 job_id, lease = data.get('id'), data.get('lease')
-                owner = self.server.private_browser_jobs.lease_owner(job_id, lease)
-                if not owner:
-                    return self.send_json(409, {'error': 'Job is no longer running.'})
                 if self.path.endswith('/takeover-frame'):
                     if set(data) != {'id', 'lease', 'image', 'reason'}:
                         raise ValueError()
-                    result = takeovers.publish(job_id, owner, data['image'], data['reason'])
+                    with takeovers.lock:
+                        owner = self.server.private_browser_jobs.lease_owner(job_id, lease)
+                        if not owner:
+                            return self.send_json(409, {'error': 'Job is no longer running.'})
+                        result = takeovers.publish(job_id, owner, data['image'], data['reason'])
                     if result is None:
                         return self.send_json(409, {'error': 'Takeover is unavailable.'})
                     return self.send_json(200, {'session': result[0], 'sequence': result[1]})
                 if (set(data) != {'id', 'lease', 'session', 'sequence'}
                         or not isinstance(data['session'], str) or type(data['sequence']) is not int):
                     raise ValueError()
+                if not self.server.private_browser_jobs.lease_owner(job_id, lease):
+                    return self.send_json(409, {'error': 'Job is no longer running.'})
                 if not TAKEOVER_SLOTS.acquire(blocking=False):
                     return self.send_json(429, {'error': 'Takeover service is busy.'})
                 try:
@@ -525,6 +672,8 @@ class Handler(preview.Handler):
 
     def do_POST(self):
         self.connection.settimeout(10)
+        if self.path == '/api/account/delete':
+            return self.delete_account()
         if self.path in ('/api/private-worker/claim', '/api/private-worker/finish',
                          '/api/private-worker/takeover-frame', '/api/private-worker/takeover-wait'):
             return self.private_worker_post()
@@ -587,6 +736,7 @@ class Handler(preview.Handler):
             return self.send_json(401, {'error': 'Sign in to use Pip.'})
         if not SLOTS.acquire(blocking=False):
             return self.send_json(429, {'error': 'Pip is busy; please wait.'})
+        activity_user = None
         try:
             try:
                 user = self.server.verify(self.server.project, self.server.key, authorization[7:])
@@ -594,6 +744,9 @@ class Handler(preview.Handler):
                 return self.send_json(503, {'error': 'Authentication service is unavailable.'})
             if not user:
                 return self.send_json(401, {'error': 'Your session is invalid or expired.'})
+            if not self.server.account_activity.enter(user):
+                return self.send_json(409, {'error': 'Account deletion is in progress or requires support.'})
+            activity_user = user
             try:
                 length = int(self.headers.get('Content-Length', '-1'))
                 if length < 0 or length > MAX_BODY:
@@ -618,7 +771,8 @@ class Handler(preview.Handler):
                              and self.server.private_browser_jobs is not None
                              and user in self.server.private_browser_users)
             if not self.server.allow(user, takeover=takeover_rate):
-                return self.send_json(429, {'error': 'Too many requests; please wait a minute.'})
+                return self.send_json(429, {'error': 'Too many requests; please wait a minute.',
+                                            'retry_after_seconds': 61})
             if self.path in private_browser_paths:
                 jobs = self.server.private_browser_jobs
                 if not jobs:
@@ -719,6 +873,7 @@ class Handler(preview.Handler):
                     return self.send_json(503, {'error': 'Browser job storage is unavailable.'})
             if self.path == '/api/features':
                 return self.send_json(200, {
+                    'account_deletion': bool(self.server.account_deletion and user in self.server.deletion_users),
                     'shared_mailbox': bool(self.server.shared and user in self.server.shared.allowed_users),
                     'connected_mail': bool(self.server.mail and user in self.server.mail.allowed_users),
                     'browser_queue': bool(self.server.browser_jobs and user in self.server.browser_users),
@@ -1064,6 +1219,8 @@ class Handler(preview.Handler):
                 if needs_ai and not started:
                     AI_SLOT.release()
         finally:
+            if activity_user is not None:
+                self.server.account_activity.leave(activity_user)
             SLOTS.release()
 
 
@@ -1122,6 +1279,34 @@ def main():
                        admin=admin, followups=followups, browser_jobs=browser_jobs, worker_token=worker_token,
                        browser_users=browser_users, private_browser_jobs=private_jobs,
                        private_worker_token=private_token, private_browser_users=private_users)
+    if os.environ.get('PRYVATE_DELETION_ENABLED') == '1':
+        if (os.environ.get('PRYVATE_DELETION_SINGLE_INSTANCE') != '1'
+                or os.environ.get('PRYVATE_DELETION_INVENTORY_CONFIRMED') != '1'):
+            raise ValueError('Account deletion requires a single instance and a verified storage inventory.')
+        secret_path = os.environ.get('PRYVATE_DELETION_KEY_FILE')
+        journal_path = os.environ.get('PRYVATE_DELETION_JOURNAL')
+        users = [value.strip() for value in os.environ.get('PRYVATE_DELETION_TEST_USERS', '').split(',') if value.strip()]
+        if not secret_path or not journal_path or not users:
+            raise ValueError('Account deletion requires a private administrator key, journal and test-account allowlist.')
+        for user in users:
+            if str(uuid.UUID(user)) != user:
+                raise ValueError('Account deletion test accounts must be canonical UUIDs.')
+        app.deletion_users = frozenset(users)
+        import fcntl
+        import stat
+        from account_deletion import AccountDeletion, DeletionJournal, SupabaseAccountAdmin
+        from mail_connect import _secret_file
+
+        journal = DeletionJournal(journal_path)
+        # Keep this descriptor open until process exit, including worker shutdown.
+        deletion_lock = os.open(journal_path + '.lock', os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+        info = os.fstat(deletion_lock)
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+            raise ValueError('Account deletion lock must be a private regular file.')
+        fcntl.flock(deletion_lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        admin = SupabaseAccountAdmin(app.project, _secret_file(secret_path).decode('utf-8').strip())
+        app.account_activity.sealed.update(journal.pending())
+        app.account_deletion = AccountDeletion(app, journal, admin)
     if os.environ.get('PIP_PRIVATE_BROWSER_TAKEOVER') == '1':
         if not private_jobs:
             raise ValueError('Browser takeover requires private browser jobs.')

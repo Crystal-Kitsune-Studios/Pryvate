@@ -9,6 +9,7 @@ from contextlib import closing
 JOB_LIMIT = 100
 USER_ACTIVE_LIMIT = 1
 ACTIVE_STATES = ('queued', 'running', 'awaiting_review', 'approved')
+_UNSETTLED = "(state IN ('running', 'awaiting_review', 'approved', 'failed') OR (state = 'rejected' AND outcome IS NULL))"
 
 
 class BrowserJobs:
@@ -63,6 +64,25 @@ class BrowserJobs:
             rows = db.execute('SELECT id, state, outcome, created_at FROM browser_jobs '
                               'WHERE owner = ? ORDER BY created_at DESC LIMIT 10', (owner,)).fetchall()
         return [dict(row) for row in rows]
+
+    def delete_for_user(self, owner):
+        """Delete idle rows; callers must block new jobs and stop untracked workers."""
+        with closing(self.connect()) as db:
+            db.execute('PRAGMA secure_delete = ON')
+            db.execute('BEGIN IMMEDIATE')
+            active = db.execute('SELECT 1 FROM browser_jobs WHERE owner = ? AND ' + _UNSETTLED + ' LIMIT 1',
+                                (owner,)).fetchone()
+            if active:
+                db.rollback()
+                return False
+            db.execute('DELETE FROM browser_jobs WHERE owner = ?', (owner,))
+            db.commit()
+        return True
+
+    def safe_to_delete_user(self, owner):
+        with closing(self.connect()) as db:
+            return db.execute('SELECT 1 FROM browser_jobs WHERE owner = ? AND ' + _UNSETTLED + ' LIMIT 1',
+                              (owner,)).fetchone() is None
 
     def review(self, owner, job_id, approve):
         state = 'approved' if approve else 'rejected'

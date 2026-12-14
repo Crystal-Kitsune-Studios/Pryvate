@@ -26,6 +26,10 @@ function setup(search = '', initialEntries = [], options = {}) {
         document.getElementById('account-password').value = '';
         document.getElementById('account-password-confirm').value = '';
       }
+      if (this.id === 'account-delete-form') {
+        document.getElementById('account-delete-password').value = '';
+        document.getElementById('account-delete-confirm').value = '';
+      }
       if (this.id === 'profile-form') {
         for (const id of ['profile-names', 'profile-locations', 'profile-addresses', 'profile-birthday', 'profile-phone']) document.getElementById(id).value = '';
         document.getElementById('profile-consent').checked = false;
@@ -52,6 +56,7 @@ function setup(search = '', initialEntries = [], options = {}) {
     getElementById(id) { if (!elements.has(id)) elements.set(id, new Element(id)); return elements.get(id); },
     createElement(tag) { return new Element(tag); },
     createTextNode(value) { return value; },
+    head: { append(script) { if (options.loadScript) script.onload(); } },
   };
   const calls = [];
   const gettingStartedRows = options.gettingStartedRows || [];
@@ -71,6 +76,7 @@ function setup(search = '', initialEntries = [], options = {}) {
       async getSession() { return { data: { session: activeUser ? { user: activeUser, access_token: 'session-token' } : null }, error: null }; },
       async signUp(credentials) { calls.push(['signup', credentials]); return { error: null }; },
       async signInWithPassword(credentials) { calls.push(['signin', credentials]); return { error: null }; },
+      async signOut(options) { calls.push(['signout', options]); return { error: null }; },
       async updateUser(credentials) { calls.push(['update', credentials]); return { error: updateError }; },
     },
     from(table) {
@@ -123,7 +129,7 @@ function setup(search = '', initialEntries = [], options = {}) {
     location.pathname = updated.pathname; location.search = updated.search; location.hash = updated.hash;
   } };
   let hashChange;
-  const window = { addEventListener(name, fn) { if (name === 'hashchange') hashChange = fn; } };
+  const window = { turnstile: options.turnstile, addEventListener(name, fn) { if (name === 'hashchange') hashChange = fn; } };
   const source = readFileSync(new URL('../src/main.js', import.meta.url), 'utf8')
     .replace(/^import .*;\n/gm, '')
     .replace("import('zxcvbn')", 'loadPasswordEstimator()')
@@ -138,8 +144,13 @@ function setup(search = '', initialEntries = [], options = {}) {
       }
       return (options.fetch || (() => { throw new Error('Unexpected request'); }))(path, request);
     },
-    env: { VITE_SUPABASE_URL: 'https://example.test', VITE_SUPABASE_PUBLISHABLE_KEY: 'public' },
-    createClient: (_url, _key, options) => { clientOptions = options; return supabase; }, safeUrl: value => value, spokeoListingUrl,
+    env: { VITE_SUPABASE_URL: 'https://example.test', VITE_SUPABASE_PUBLISHABLE_KEY: 'public',
+      VITE_TURNSTILE_SITE_KEY: options.turnstileKey },
+    createClient: (_url, _key, settings) => {
+      if (settings.auth?.persistSession === false && options.deletionClient) return options.deletionClient;
+      clientOptions = settings;
+      return supabase;
+    }, safeUrl: value => value, spokeoListingUrl,
     countStatuses, checklistStats, filterEntries, nextStep, rejectImplicitCallback, confirm: () => true,
     loadPasswordEstimator: options.loadPasswordEstimator || (() => Promise.resolve({ default: zxcvbn })),
   });
@@ -157,6 +168,147 @@ function setup(search = '', initialEntries = [], options = {}) {
     async submit(id) { await get(id).handlers.submit({ preventDefault() {}, currentTarget: get(id) }); await new Promise(resolve => setImmediate(resolve)); },
   };
 }
+
+test('account deletion requires confirmation and uses a separate fresh session', async () => {
+  const user = { id: 'alice', email: 'person@example.test' };
+  const calls = [];
+  const deletionClient = { auth: {
+    async signInWithPassword(credentials) { calls.push(['signin', credentials]); return { data: { user }, error: null }; },
+    async getSession() { return { data: { session: { user, access_token: 'fresh-token' } }, error: null }; },
+    mfa: { async listFactors() { return { data: { all: [] }, error: null }; } },
+  } };
+  const ui = setup('', [], {
+    deletionClient, featureFetch: true,
+    fetch: async (path, request) => {
+      if (path === '/api/features') return { ok: true, headers: { get: () => 'application/json' },
+        async json() { return { account_deletion: true }; } };
+      calls.push([path, request]);
+      return { ok: true, headers: { get: () => 'application/json' }, async json() { return { deleted: true }; } };
+    },
+  });
+  await ui.authChange('SIGNED_IN', { user });
+  assert.equal(ui.get('account-delete-card').hidden, false);
+  ui.get('account-delete-password').value = 'password';
+  ui.get('account-delete-confirm').value = 'wrong';
+  await ui.submit('account-delete-form');
+  assert.equal(calls.length, 0);
+  ui.get('account-delete-confirm').value = 'DELETE';
+  await ui.submit('account-delete-form');
+  assert.equal(calls[0][0], 'signin');
+  assert.equal(calls[1][0], '/api/account/delete');
+  assert.equal(calls[1][1].headers.Authorization, 'Bearer fresh-token');
+  assert.deepEqual(JSON.parse(calls[1][1].body), { confirm: 'DELETE' });
+  assert.equal(ui.get('account-delete-password').value, '');
+  assert.equal(ui.get('auth-status').textContent, 'Your account was deleted.');
+});
+
+test('account deletion requires a fresh authenticator challenge', async () => {
+  const user = { id: 'alice', email: 'person@example.test' };
+  let validCode = false, requests = 0;
+  const deletionClient = { auth: {
+    async signInWithPassword() { return { data: { user }, error: null }; },
+    async getSession() { return { data: { session: { user, access_token: 'fresh-mfa-token' } }, error: null }; },
+    mfa: {
+      async listFactors() { return { data: { all: [{ id: 'factor', status: 'verified', factor_type: 'totp' }] }, error: null }; },
+      async challengeAndVerify() { return { error: validCode ? null : new Error('bad code') }; },
+    },
+  } };
+  const ui = setup('', [], { deletionClient, featureFetch: true, fetch: async path => {
+    if (path !== '/api/features') requests++;
+    return { ok: true, headers: { get: () => 'application/json' },
+      async json() { return path === '/api/features' ? { account_deletion: true } : { deleted: true }; } };
+  } });
+  await ui.authChange('SIGNED_IN', { user });
+  ui.get('account-delete-password').value = 'password';
+  ui.get('account-delete-confirm').value = 'DELETE';
+  await ui.submit('account-delete-form');
+  assert.equal(ui.get('account-delete-mfa-form').hidden, false);
+  assert.equal(requests, 0);
+  ui.get('account-delete-code').value = '123456';
+  await ui.submit('account-delete-mfa-form');
+  assert.equal(requests, 0);
+  assert.match(ui.get('account-delete-status').textContent, /verification failed/i);
+  validCode = true;
+  ui.get('account-delete-code').value = '654321';
+  await ui.submit('account-delete-mfa-form');
+  assert.equal(requests, 1);
+});
+
+test('account deletion stays hidden when the service is disabled', async () => {
+  const ui = setup();
+  await ui.authChange('SIGNED_IN', { user: { id: 'alice', email: 'person@example.test' } });
+  assert.equal(ui.get('account-delete-card').hidden, true);
+});
+
+test('deletion renders its own CAPTCHA when account settings open', async () => {
+  const user = { id: 'alice', email: 'person@example.test' };
+  const widgets = new Map(), credentials = [];
+  const turnstile = {
+    render(selector, config) { widgets.set(selector, config); return widgets.size; },
+    reset() {},
+  };
+  const deletionClient = { auth: {
+    async signInWithPassword(value) { credentials.push(value); return { data: { user }, error: null }; },
+    async getSession() { return { data: { session: { user, access_token: 'fresh' } }, error: null }; },
+    mfa: { async listFactors() { return { data: { all: [] }, error: null }; } },
+  } };
+  const ui = setup('', [], { deletionClient, turnstile, turnstileKey: 'sitekey', loadScript: true,
+    featureFetch: true, fetch: async path => ({ ok: true, headers: { get: () => 'application/json' },
+      async json() { return path === '/api/features' ? { account_deletion: true } : { deleted: true }; } }) });
+  await ui.authChange('SIGNED_IN', { user });
+  assert.equal(widgets.has('#account-delete-captcha'), false);
+  ui.setHash('#account');
+  assert.equal(widgets.has('#account-delete-captcha'), true);
+  ui.get('account-delete-password').value = 'password';
+  ui.get('account-delete-confirm').value = 'DELETE';
+  await ui.submit('account-delete-form');
+  assert.equal(credentials.length, 0);
+  widgets.get('#account-delete-captcha').callback('captcha-token');
+  await ui.submit('account-delete-form');
+  assert.equal(credentials[0].options.captchaToken, 'captcha-token');
+});
+
+test('a late deletion sign-in cannot delete a switched account', async () => {
+  const user = { id: 'alice', email: 'person@example.test' };
+  let resolveSignin, requests = 0;
+  const deletionClient = { auth: {
+    signInWithPassword() { return new Promise(resolve => { resolveSignin = resolve; }); },
+  } };
+  const ui = setup('', [], { deletionClient, featureFetch: true, fetch: async path => {
+    if (path !== '/api/features') requests++;
+    return { ok: true, headers: { get: () => 'application/json' },
+      async json() { return { account_deletion: true }; } };
+  } });
+  await ui.authChange('SIGNED_IN', { user });
+  ui.get('account-delete-password').value = 'password';
+  ui.get('account-delete-confirm').value = 'DELETE';
+  const pending = ui.submit('account-delete-form');
+  await ui.authChange('SIGNED_IN', { user: { id: 'other', email: 'other@example.test' } });
+  resolveSignin({ data: { user }, error: null });
+  await pending;
+  assert.equal(requests, 0);
+  assert.equal(ui.get('account-delete-password').value, '');
+});
+
+test('an uncertain deletion response does not claim success', async () => {
+  const user = { id: 'alice', email: 'person@example.test' };
+  const deletionClient = { auth: {
+    async signInWithPassword() { return { data: { user }, error: null }; },
+    async getSession() { return { data: { session: { user, access_token: 'fresh-token' } }, error: null }; },
+    mfa: { async listFactors() { return { data: { all: [] }, error: null }; } },
+  } };
+  const ui = setup('', [], { deletionClient, featureFetch: true, fetch: async path => {
+    if (path === '/api/features') return { ok: true, headers: { get: () => 'application/json' },
+      async json() { return { account_deletion: true }; } };
+    throw new Error('connection lost');
+  } });
+  await ui.authChange('SIGNED_IN', { user });
+  ui.get('account-delete-password').value = 'password';
+  ui.get('account-delete-confirm').value = 'DELETE';
+  await ui.submit('account-delete-form');
+  assert.match(ui.get('account-delete-status').textContent, /could not be confirmed.*support/i);
+  assert.equal(ui.calls.some(call => call[0] === 'signout'), false);
+});
 
 test('signup link selects signup and the toggle returns to sign in', async () => {
   const ui = setup('?signup=1');
@@ -240,13 +392,13 @@ test('combined search keeps partial results and reports a failed scope', async (
     const ui = setup('', [], {
       fetch: async (path, request) => {
         const body = JSON.parse(request.body);
-        calls.push(body.broker);
-        if (body.broker === 'brokers') {
+        calls.push([body.broker, body.broker_group]);
+        if (body.broker === 'brokers' && body.broker_group === 2) {
           return { ok: false, headers: { get: () => 'application/json' },
             async json() { return { error: 'Search unavailable' }; } };
         }
         return { ok: true, headers: { get: () => 'application/json' },
-          async json() { return { results: [{ title: 'Possible match', url: 'https://example.test/person', snippet: '' }] }; } };
+          async json() { return { broker_group: body.broker_group, results: [{ title: 'Possible match', url: 'https://example.test/person', snippet: '' }] }; } };
       },
     });
     await ui.authChange('SIGNED_IN', { user: { id: 'alice' } });
@@ -254,10 +406,145 @@ test('combined search keeps partial results and reports a failed scope', async (
     ui.get('search-broker').value = 'both';
     ui.get('search-consent').checked = true;
     await ui.submit('search-form');
-    assert.deepEqual(calls, ['web', 'brokers']);
-    assert.equal(ui.get('search-results').children.length, 1);
-    assert.match(ui.get('search-status').textContent, /Broker list: Search unavailable/);
+    assert.deepEqual(calls, [['web', undefined], ...Array.from({ length: 6 }, (_, index) => ['brokers', index])]);
+    assert.equal(ui.get('search-other-results').children.length, 1);
+    assert.match(ui.get('search-status').textContent, /Broker group 3: Search unavailable/);
     assert.match(ui.get('search-status').textContent, /incomplete/);
+});
+
+test('broker groups can return more than 20 results and stop when rate limited', async () => {
+ const calls = [];
+ const ui = setup('', [], {
+   fetch: async (_path, request) => {
+     const body = JSON.parse(request.body);
+     calls.push(body.broker_group);
+     if (body.broker_group === 2) return {
+       ok: false, status: 429, headers: { get: () => 'application/json' },
+       async json() { return { error: 'Daily Pip limit reached.' }; },
+     };
+     return { ok: true, headers: { get: () => 'application/json' },
+       async json() { return { broker_group: body.broker_group, results: Array.from({ length: 20 }, (_, i) => ({
+         title: 'Possible match', url: `https://example.test/${body.broker_group}/${i}`, snippet: '',
+       })) }; } };
+   },
+ });
+ await ui.authChange('SIGNED_IN', { user: { id: 'alice' } });
+ ui.get('search-name').value = 'Example Person';
+ ui.get('search-broker').value = 'brokers';
+ ui.get('search-consent').checked = true;
+ await ui.submit('search-form');
+ assert.deepEqual(calls, [0, 1, 2]);
+ assert.equal(ui.get('search-other-results').children.length, 40);
+ assert.match(ui.get('search-status').textContent, /Broker group 3: Daily Pip limit reached/);
+ assert.match(ui.get('search-status').textContent, /Remaining groups were not searched/);
+});
+
+test('broker search waits for the account rate limit and resumes the same group', async () => {
+  const calls = [], delays = [];
+  let limited = false;
+  const ui = setup('', [], {
+    setTimeout: (fn, delay) => { if (delay) delays.push(delay); fn(); },
+    fetch: async (_path, request) => {
+      const { broker_group } = JSON.parse(request.body);
+      calls.push(broker_group);
+      if (broker_group === 1 && !limited) {
+        limited = true;
+        return { ok: false, status: 429, headers: { get: () => 'application/json' },
+          async json() { return { error: 'Too many requests; please wait a minute.', retry_after_seconds: 61 }; } };
+      }
+      return { ok: true, headers: { get: () => 'application/json' },
+        async json() { return { broker_group, results: [{ title: 'Match', url: `https://example.test/${broker_group}`, snippet: '' }] }; } };
+    },
+  });
+  await ui.authChange('SIGNED_IN', { user: { id: 'alice' } });
+  ui.get('search-name').value = 'Test Person';
+  ui.get('search-broker').value = 'brokers';
+  ui.get('search-consent').checked = true;
+  await ui.submit('search-form');
+  assert.deepEqual(calls, [0, 1, 1, 2, 3, 4, 5]);
+  assert.deepEqual(delays, [61000]);
+  assert.equal(ui.get('search-other-results').children.length, 6);
+});
+
+test('broker search stops after two account rate-limit retries', async () => {
+  let calls = 0;
+  const ui = setup('', [], {
+    fetch: async () => {
+      calls++;
+      return { ok: false, status: 429, headers: { get: () => 'application/json' },
+        async json() { return { error: 'Too many requests; please wait a minute.', retry_after_seconds: 61 }; } };
+    },
+  });
+  await ui.authChange('SIGNED_IN', { user: { id: 'alice' } });
+  ui.get('search-name').value = 'Test Person';
+  ui.get('search-broker').value = 'brokers';
+  ui.get('search-consent').checked = true;
+  await ui.submit('search-form');
+  assert.equal(calls, 3);
+  assert.match(ui.get('search-status').textContent, /Remaining groups were not searched/);
+});
+
+test('broker search does not resume after the user signs out while waiting', async () => {
+  let calls = 0, resume;
+  const ui = setup('', [], {
+    setTimeout: (fn, delay) => { if (delay === 61000) resume = fn; else fn(); },
+    fetch: async () => {
+      calls++;
+      return { ok: false, status: 429, headers: { get: () => 'application/json' },
+        async json() { return { error: 'Too many requests; please wait a minute.', retry_after_seconds: 61 }; } };
+    },
+  });
+  await ui.authChange('SIGNED_IN', { user: { id: 'alice' } });
+  ui.get('search-name').value = 'Test Person';
+  ui.get('search-broker').value = 'brokers';
+  ui.get('search-consent').checked = true;
+  const searching = ui.submit('search-form');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(typeof resume, 'function');
+  await ui.authChange('SIGNED_OUT', null);
+  resume();
+  await searching;
+  assert.equal(calls, 1);
+});
+
+test('broker search displays results from all six groups', async () => {
+ const calls = [];
+ const ui = setup('', [], {
+   fetch: async (_path, request) => {
+     const body = JSON.parse(request.body);
+     calls.push(body.broker_group);
+     return { ok: true, headers: { get: () => 'application/json' },
+       async json() { return { broker_group: body.broker_group, results: Array.from({ length: 20 }, (_, i) => ({
+         title: 'Possible match', url: `https://example.test/${body.broker_group}/${i}`, snippet: '',
+       })) }; } };
+   },
+ });
+ await ui.authChange('SIGNED_IN', { user: { id: 'alice' } });
+ ui.get('search-name').value = 'Example Person';
+ ui.get('search-broker').value = 'brokers';
+ ui.get('search-consent').checked = true;
+ await ui.submit('search-form');
+ assert.deepEqual(calls, [0, 1, 2, 3, 4, 5]);
+ assert.equal(ui.get('search-other-results').children.length, 120);
+ assert.match(ui.get('search-status').textContent, /120 other results/);
+});
+
+test('broker search stops if the server does not support groups', async () => {
+ let calls = 0;
+ const ui = setup('', [], {
+   fetch: async () => {
+     calls++;
+     return { ok: true, headers: { get: () => 'application/json' },
+       async json() { return { results: [] }; } };
+   },
+ });
+ await ui.authChange('SIGNED_IN', { user: { id: 'alice' } });
+ ui.get('search-name').value = 'Example Person';
+ ui.get('search-broker').value = 'brokers';
+ ui.get('search-consent').checked = true;
+ await ui.submit('search-form');
+ assert.equal(calls, 1);
+ assert.match(ui.get('search-status').textContent, /Grouped broker search is unavailable/);
 });
 
 test('existing users can reopen onboarding and save account-specific getting-started progress', async () => {
@@ -327,8 +614,8 @@ test('combined search deduplicates results from both scopes', async () => {
   const ui = setup('', [], {
     fetch: async (_path, request) => ({ ok: true, headers: { get: () => 'application/json' },
       async json() {
-        const scope = JSON.parse(request.body).broker;
-        return { results: [
+        const { broker: scope, broker_group } = JSON.parse(request.body);
+        return { broker_group, results: [
           { title: 'Same match', url: 'https://example.test/person', snippet: '' },
           { title: scope, url: `https://${scope}.example.test/person`, snippet: '' },
         ] };
@@ -339,8 +626,40 @@ test('combined search deduplicates results from both scopes', async () => {
   ui.get('search-broker').value = 'both';
   ui.get('search-consent').checked = true;
   await ui.submit('search-form');
-  assert.equal(ui.get('search-results').children.length, 3);
-  assert.match(ui.get('search-status').textContent, /3 possible matches/);
+  assert.equal(ui.get('search-other-results').children.length, 3);
+  assert.match(ui.get('search-status').textContent, /3 other results/);
+});
+
+test('search separates name-related links from generic pages without discarding them', async () => {
+  const ui = setup('', [], {
+    fetch: async () => ({ ok: true, headers: { get: () => 'application/json' },
+      async json() { return { results: [
+        { title: 'Who lives on Maple Ave', url: 'https://spokeo.com/street', snippet: 'Jane Doe and others', broker_domain: 'spokeo.com' },
+        { title: 'Jane M. Doe in Example City', url: 'https://example.test/person/1', snippet: '' },
+        { title: 'Person listing', url: 'https://example.test/person/jane-doe', snippet: '' },
+        { title: 'Jane Doreen', url: 'https://example.test/person/other', snippet: '' },
+      ] }; } }),
+  });
+  await ui.authChange('SIGNED_IN', { user: { id: 'alice' } });
+  ui.get('search-name').value = 'Jane Doe';
+  ui.get('search-broker').value = 'web';
+  ui.get('search-consent').checked = true;
+  await ui.submit('search-form');
+  assert.equal(ui.get('search-results').children.length, 2);
+  assert.equal(ui.get('search-mentions-results').children.length, 1);
+  assert.equal(ui.get('search-other-results').children.length, 1);
+  assert.equal(ui.get('search-mentions').hidden, false);
+  assert.equal(ui.get('search-other').hidden, false);
+  assert.equal(ui.get('search-mentions-results').children[0].children.some(child => child.textContent === 'Review in checklist'), false);
+  assert.match(ui.get('search-status').textContent, /2 results with the name.*1 with the name in a snippet; 1 other result/);
+  assert.match(ui.get('search-mentions-summary').textContent, /1 result mentioning/);
+  assert.match(ui.get('search-other-summary').textContent, /1 other result/);
+  await ui.authChange('SIGNED_OUT', null);
+  assert.equal(ui.get('search-results').children.length, 0);
+  assert.equal(ui.get('search-mentions-results').children.length, 0);
+  assert.equal(ui.get('search-other-results').children.length, 0);
+  assert.equal(ui.get('search-mentions').hidden, true);
+  assert.equal(ui.get('search-other').hidden, true);
 });
 
 test('breach results and entered address are cleared on sign-out', async () => {
@@ -373,7 +692,7 @@ test('public search requires consent and distinguishes listed brokers from other
       return { ok: true, headers: { get: () => 'application/json' },
         async json() { return { results: [
           { title: 'Other site', url: 'https://linkedin.com/person', snippet: 'Unverified', broker_domain: null },
-          { title: 'Possible listing', url: 'https://www.spokeo.com/person', snippet: 'Unverified', broker_domain: 'spokeo.com' },
+          { title: 'Example Person listing', url: 'https://www.spokeo.com/person', snippet: 'Unverified', broker_domain: 'spokeo.com' },
           { title: 'Lookalike', url: 'https://spokeo.com.evil.test/person', snippet: '', broker_domain: 'spokeo.com' },
         ] }; } };
     },
@@ -399,15 +718,15 @@ test('public search requires consent and distinguishes listed brokers from other
   assert.equal(ui.get('search-name').value, '');
   assert.equal(ui.get('search-phone').value, '');
   assert.equal(ui.get('search-consent').checked, false);
-  const row = ui.get('search-results').children[0];
+  const row = ui.get('search-other-results').children[0];
   assert.ok(row.children.some(child => child.textContent.includes('Other public-web result')));
   assert.equal(row.children.some(child => child.textContent === 'Review in checklist'), false);
-  const brokerRow = ui.get('search-results').children[1];
-  assert.ok(brokerRow.children.some(child => child.textContent.includes('Site on our broker list')));
+  const brokerRow = ui.get('search-results').children[0];
+  assert.ok(brokerRow.children.some(child => child.textContent.includes('Site on our broker search list')));
   brokerRow.children.find(child => child.textContent === 'Review in checklist').handlers.click();
   assert.equal(ui.get('broker').value, 'Spokeo');
   assert.equal(ui.get('listing').value, 'https://www.spokeo.com/person');
-  assert.equal(ui.get('search-results').children[2].children.some(child => child.textContent === 'Review in checklist'), false);
+  assert.equal(ui.get('search-other-results').children[1].children.some(child => child.textContent === 'Review in checklist'), false);
   assert.equal(ui.get('optout').value, '');
   assert.equal(ui.rows.length, 0);
   assert.match(ui.get('entries-status').textContent, /Verify/);

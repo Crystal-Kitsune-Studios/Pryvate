@@ -10,6 +10,23 @@ from mail_vault import MailVault
 
 
 class MailConnectionTests(unittest.TestCase):
+    def test_account_wide_locks_use_a_global_order(self):
+        user = next(candidate for candidate in (str(uuid.uuid4()) for _ in range(1000))
+                    if hash((candidate, 'google')) % 64 > hash((candidate, 'microsoft')) % 64)
+        connection = MailConnections(None, {}, [user])
+        acquired = []
+
+        class Lock:
+            def __init__(self, index): self.index = index
+            def __enter__(self): acquired.append(self.index)
+            def __exit__(self, *args): pass
+
+        connection.locks = [Lock(index) for index in range(64)]
+        with connection.locked_user(user):
+            pass
+        self.assertEqual(acquired, sorted(set(acquired)))
+        self.assertEqual(len(acquired), 2)
+
     def test_disconnect_waits_for_inflight_read_and_blocks_new_reads(self):
         user = str(uuid.uuid4())
         with tempfile.TemporaryDirectory() as directory:

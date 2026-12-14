@@ -29,10 +29,32 @@ BROKER_SEARCH_DOMAINS = tuple(b.domain for b in BROKERS.values()) + (
     'unmask.com', 'information.com', 'truthfinder.com', 'intelius.com',
     'instantcheckmate.com', 'ussearch.com', 'familytreenow.com',
     'thatsthem.com', 'searchpeoplefree.com', 'beenverified.com', 'peoplelooker.com',
+    'peoplesearcher.com', 'privaterecords.net', 'checksecrets.com', 'peoplesearch123.com',
+    'yellowbook.com', 'backgroundcheckers.net', 'peoplesmart.com', 'zabasearch.com',
+    'mugshotlook.com', 'people.yellowpages.com', 'inmatessearcher.com', 'numberguru.com',
+    'addresses.com', 'peoplesearchusa.org', 'neighborwho.com', 'anywho.com',
+    'sealedrecords.net', 'reversephonelookup.com', 'privatereports.com', 'ownerly.com',
+    'secretinfo.org', 'bumper.com', 'publicsearcher.com', 'personsearchers.com',
+    'weinform.org', 'truthrecord.org', 'freepeoplesearch.com', 'spyfly.com',
+    'kidslivesafe.com', 'searchpublicrecords.com', 'publicdatacheck.com',
+    'publicinfoservices.com', 'peoplewin.com', 'publicrecordreports.com', 'lookify.io',
+    'truthed.com',
 )
+BROKER_SEARCH_GROUPS = 6
 class PipError(Exception): pass
 class NoRedirect(HTTPRedirectHandler):
     def redirect_request(self,*args,**kwargs): return None
+
+def broker_search_group(index):
+    if type(index) is not int or not 0 <= index < BROKER_SEARCH_GROUPS:
+        raise PipError('Invalid broker search group.')
+    size = (len(BROKER_SEARCH_DOMAINS) + BROKER_SEARCH_GROUPS - 1) // BROKER_SEARCH_GROUPS
+    if not 1 <= size <= 300:
+        raise PipError('Broker search groups are unavailable.')
+    group = BROKER_SEARCH_DOMAINS[index * size:(index + 1) * size]
+    if not group:
+        raise PipError('Broker search group is unavailable.')
+    return group
 
 def clean_identity(value:str,label:str,required:bool=False)->str:
     value=' '.join(value.split())

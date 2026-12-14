@@ -49,8 +49,9 @@ class MailConnections:
     @contextmanager
     def locked_user(self, user):
         with ExitStack() as stack:
-            for provider in ('google', 'microsoft'):
-                stack.enter_context(self._lock(user, provider))
+            indices = sorted({hash((user, provider)) % len(self.locks) for provider in ('google', 'microsoft')})
+            for index in indices:
+                stack.enter_context(self.locks[index])
             yield
 
     @classmethod

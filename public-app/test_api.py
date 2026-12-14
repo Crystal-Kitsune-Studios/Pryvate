@@ -68,6 +68,43 @@ class AuthTests(unittest.TestCase):
             with self.assertRaises(api.AuthUnavailable):
                 api.verify_user('https://example.supabase.co', 'key', 'token', AuthOpener(user, result))
 
+    def test_deletion_requires_fresh_password_and_fresh_mfa_when_used(self):
+        user = {'id': USER, 'email_confirmed_at': '2026-01-01'}
+        now = 1000000
+
+        def verify(claims, authorized=True):
+            payload = base64.urlsafe_b64encode(json.dumps(claims).encode()).decode().rstrip('=')
+            return api.verify_fresh_deletion_user('https://example.supabase.co', 'key',
+                                                  f'header.{payload}.signature',
+                                                  AuthOpener(user, authorized), now=now)
+
+        password = {'method': 'password', 'timestamp': now}
+        totp = {'method': 'totp', 'timestamp': now}
+        claims = {'sub': USER, 'aal': 'aal1', 'amr': [password]}
+        self.assertEqual(verify(claims), USER)
+        self.assertIsNone(verify(claims, False))
+        self.assertEqual(verify(claims | {'aal': 'aal2', 'amr': [password, totp]}), USER)
+        for invalid in (
+                claims | {'sub': OTHER_USER},
+                claims | {'amr': [{'method': 'password', 'timestamp': now - 301}]},
+                claims | {'amr': [{'method': 'password', 'timestamp': now + 31}]},
+                claims | {'amr': [{'method': 'password', 'timestamp': True}]},
+                claims | {'amr': [{'method': 'otp', 'timestamp': now}]},
+                claims | {'aal': 'aal2'},
+                claims | {'aal': 'aal2', 'amr': [password, {'method': 'totp', 'timestamp': now - 301}]},
+                claims | {'aal': 'aal3'},
+                claims | {'amr': None}):
+            with self.subTest(claims=invalid):
+                self.assertIsNone(verify(invalid))
+
+    def test_deletion_freshness_requires_supabase_verification(self):
+        token = 'header.eyJzdWIiOiJub3QtYS11c2VyIn0.signature'
+        with self.assertRaises(api.AuthUnavailable):
+            api.verify_fresh_deletion_user('https://example.supabase.co', 'key', token, Opener(URLError('offline')))
+        self.assertIsNone(api.verify_fresh_deletion_user(
+            'https://example.supabase.co', 'key', token,
+            Opener(HTTPError('https://example.supabase.co', 401, 'no', {}, None))))
+
     def test_invalid_token_and_auth_service_failure_differ(self):
         unauthorized = HTTPError('https://example.supabase.co', 401, 'no', {}, None)
         self.assertIsNone(api.verify_user('https://example.supabase.co', 'key', 'token', Opener(unauthorized)))
@@ -115,6 +152,33 @@ class AuthTests(unittest.TestCase):
                 api.PublicServer(('127.0.0.1', 0), api.Handler, **(settings | overrides))
 
 
+class AccountActivityTests(unittest.TestCase):
+    def test_deletion_waits_for_existing_requests_and_blocks_new_ones(self):
+        activity = api.AccountActivity()
+        self.assertTrue(activity.enter(USER))
+        self.assertTrue(activity.enter(USER))
+        self.assertFalse(activity.begin_deletion(USER))
+        activity.leave(USER)
+        self.assertFalse(activity.begin_deletion(USER))
+        activity.leave(USER)
+        self.assertTrue(activity.begin_deletion(USER))
+        self.assertFalse(activity.enter(USER))
+        self.assertTrue(activity.enter(OTHER_USER))
+        activity.leave(OTHER_USER)
+        activity.end_deletion(USER, seal=False)
+        self.assertTrue(activity.enter(USER))
+        activity.leave(USER)
+
+    def test_completed_or_uncertain_deletion_blocks_late_verified_requests(self):
+        activity = api.AccountActivity()
+        self.assertTrue(activity.begin_deletion(USER))
+        activity.end_deletion(USER, seal=True)
+        self.assertFalse(activity.enter(USER))
+        self.assertFalse(activity.begin_deletion(USER))
+        self.assertTrue(activity.enter(OTHER_USER))
+        activity.leave(OTHER_USER)
+
+
 class EndpointTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -142,6 +206,10 @@ class EndpointTests(unittest.TestCase):
 
     def setUp(self):
         self.server.rate.clear()
+        self.server.account_activity = api.AccountActivity()
+        self.server.account_deletion = None
+        self.server.deletion_users = frozenset({USER})
+        self.server.verify_deletion = api.verify_fresh_deletion_user
         os.unlink(self.server.quota.path)
         self.server.quota = api.DailyQuota(self.server.quota.path)
         self.server.mail = None
@@ -164,6 +232,137 @@ class EndpointTests(unittest.TestCase):
         self.server.breach_worker = None
         self.server.get_shared_entry = api.shared_checklist_entry
         self.server.verify_checklist = api.owns_checklist
+
+    def test_account_deletion_requires_fresh_auth_and_exclusive_activity(self):
+        self.assertEqual(self.post('/api/account/delete', {'confirm': 'DELETE'})[0], 404)
+        deleted = []
+        self.server.account_deletion = SimpleNamespace(delete=lambda user: deleted.append(user))
+        self.server.verify_deletion = lambda _p, _k, token: USER if token == 'fresh' else None
+        self.assertEqual(self.post('/api/account/delete', {'confirm': 'DELETE'}, token='valid')[0], 401)
+        self.server.verify_deletion = lambda _p, _k, token: OTHER_USER if token == 'other' else (USER if token == 'fresh' else None)
+        self.assertEqual(self.post('/api/account/delete', {'confirm': 'DELETE'}, token='other')[0], 403)
+        self.assertFalse(self.post('/api/features', {}, token='other')[1]['account_deletion'])
+        self.assertEqual(self.post('/api/account/delete', {'confirm': 'no'}, token='fresh')[0], 400)
+        self.assertEqual(self.post('/api/account/delete', {'confirm': 'DELETE'}, token='fresh',
+                                   origin='https://evil.example')[0], 403)
+        self.assertTrue(self.server.account_activity.enter(USER))
+        self.assertEqual(self.post('/api/account/delete', {'confirm': 'DELETE'}, token='fresh')[0], 409)
+        self.server.account_activity.leave(USER)
+        self.assertEqual(self.post('/api/account/delete', {'confirm': 'DELETE'}, token='fresh'),
+                         (200, {'deleted': True}))
+        self.assertEqual(deleted, [USER])
+        self.assertEqual(self.post('/api/features', {}, token='valid')[0], 409)
+        self.assertEqual(self.post('/api/features', {}, token='other')[0], 200)
+
+    def test_uncertain_deletion_blocks_late_requests(self):
+        from account_deletion import DeletionUncertain
+
+        def fail(_user):
+            raise DeletionUncertain('unknown')
+
+        self.server.account_deletion = SimpleNamespace(delete=fail)
+        self.server.verify_deletion = lambda *_: USER
+        self.assertEqual(self.post('/api/account/delete', {'confirm': 'DELETE'})[0], 503)
+        self.assertEqual(self.post('/api/features', {})[0], 409)
+
+    def test_blocked_deletion_allows_user_to_retry(self):
+        from account_deletion import DeletionBusy
+
+        def busy(_user):
+            raise DeletionBusy('Disconnect your mailbox.')
+
+        self.server.account_deletion = SimpleNamespace(delete=busy)
+        self.server.verify_deletion = lambda *_: USER
+        self.assertEqual(self.post('/api/account/delete', {'confirm': 'DELETE'})[0], 409)
+        self.assertEqual(self.post('/api/features', {})[0], 200)
+
+    def test_deletion_cannot_race_an_inflight_search(self):
+        started = threading.Event()
+        release = threading.Event()
+        result = []
+        deleted = []
+        self.server.account_deletion = SimpleNamespace(delete=lambda user: deleted.append(user))
+        self.server.verify_deletion = lambda *_: USER
+
+        def search(*args, **kwargs):
+            started.set()
+            release.wait(5)
+            return api.pipbot.SearchResults([], None, 0)
+
+        def send_search():
+            result.append(self.post('/api/search', {
+                'provider': 'tavily', 'name': 'Example', 'place': 'City',
+                'broker': 'spokeo', 'consent': True, 'review': True,
+            }))
+
+        with patch.object(api.pipbot, 'search_tavily', side_effect=search):
+            thread = threading.Thread(target=send_search)
+            thread.start()
+            try:
+                self.assertTrue(started.wait(2))
+                self.assertEqual(self.post('/api/account/delete', {'confirm': 'DELETE'})[0], 409)
+                self.assertEqual(deleted, [])
+            finally:
+                release.set()
+                thread.join(5)
+            self.assertEqual(result[0][0], 200)
+            self.assertEqual(self.post('/api/account/delete', {'confirm': 'DELETE'})[0], 200)
+            self.assertEqual(deleted, [USER])
+
+    def test_deletion_endpoint_cleans_local_data_after_identity_deletion(self):
+        from account_deletion import AccountDeletion, DeletionJournal
+        from shared_requests import SharedRequests
+        path = os.path.join(self.tempdir.name, f'deletion-{time.time_ns()}')
+        os.mkdir(path, 0o700)
+        requests = SharedRequests(os.path.join(path, 'shared.sqlite'), b's' * 32)
+        self.addCleanup(requests.close)
+        profile = {'names': ['Example'], 'locations': [], 'addresses': []}
+        requests.save_profile(USER, profile)
+        requests.save_profile(OTHER_USER, profile)
+        self.server.shared = SimpleNamespace(requests=requests, allowed_users={USER, OTHER_USER})
+        journal = DeletionJournal(os.path.join(path, 'journal.sqlite'))
+        deleted = []
+        self.server.account_deletion = AccountDeletion(
+            self.server, journal, SimpleNamespace(delete=lambda user: deleted.append(user)))
+        self.server.verify_deletion = lambda *_: USER
+        self.assertEqual(self.post('/api/account/delete', {'confirm': 'DELETE'}), (200, {'deleted': True}))
+        self.assertEqual(deleted, [USER])
+        self.assertIsNone(requests.get_profile(USER))
+        self.assertEqual(requests.get_profile(OTHER_USER), profile)
+        self.assertEqual(journal.pending(), [])
+
+    def test_late_private_worker_frame_cannot_recreate_deleted_data(self):
+        from account_deletion import AccountDeletion, DeletionJournal
+        from private_browser_jobs import PrivateBrowserJobs
+        path = os.path.join(self.tempdir.name, f'deletion-frame-{time.time_ns()}')
+        os.mkdir(path, 0o700)
+        jobs = PrivateBrowserJobs(os.path.join(path, 'private.sqlite'), b'p' * 32)
+        self.server.private_browser_jobs = jobs
+        self.server.private_worker_token = 'p' * 48
+        self.server.private_takeovers = api.Takeovers()
+        job = jobs.create(USER, 'https://www.spokeo.com/Example/City/CA/p12345678', 'person@example.test')
+        jobs.review(USER, job['id'], job['revision'], True)
+        claimed = jobs.claim()
+        image = base64.b64encode(b'\xff\xd8\xffsynthetic').decode()
+        self.server.private_takeovers.publish(job['id'], USER, image, 'challenge')
+        journal = DeletionJournal(os.path.join(path, 'journal.sqlite'))
+        deletion = AccountDeletion(self.server, journal, SimpleNamespace(delete=lambda _user: None))
+        result = []
+
+        def late_frame():
+            result.append(self.post('/api/private-worker/takeover-frame',
+                                    {'id': job['id'], 'lease': claimed['lease'], 'image': image, 'reason': 'challenge'},
+                                    token=self.server.private_worker_token))
+
+        with self.server.private_takeovers.lock:
+            worker = threading.Thread(target=late_frame)
+            worker.start()
+            self.assertTrue(jobs.finish(job['id'], claimed['lease'], 'awaiting_email'))
+            deletion.delete(USER)
+        worker.join(5)
+        self.assertFalse(worker.is_alive())
+        self.assertEqual(result[0][0], 409)
+        self.assertIsNone(self.server.private_takeovers.view(job['id'], USER))
 
     def test_shared_requests_require_consent_ownership_and_confirmation(self):
         import optout
@@ -411,13 +610,13 @@ class EndpointTests(unittest.TestCase):
         self.server.mail = SimpleNamespace(allowed_users={OTHER_USER})
         self.assertEqual(self.post('/api/features', {}, token=None)[0], 401)
         self.assertEqual(self.post('/api/features', {})[1],
-                         {'shared_mailbox': True, 'connected_mail': False, 'browser_queue': False, 'private_browser': False, 'private_takeover': False, 'weekly_search': False, 'breach_monitoring': False})
+                         {'account_deletion': False, 'shared_mailbox': True, 'connected_mail': False, 'browser_queue': False, 'private_browser': False, 'private_takeover': False, 'weekly_search': False, 'breach_monitoring': False})
         self.assertEqual(self.post('/api/features', {}, token='other')[1],
-                         {'shared_mailbox': False, 'connected_mail': True, 'browser_queue': False, 'private_browser': False, 'private_takeover': False, 'weekly_search': False, 'breach_monitoring': False})
+                         {'account_deletion': False, 'shared_mailbox': False, 'connected_mail': True, 'browser_queue': False, 'private_browser': False, 'private_takeover': False, 'weekly_search': False, 'breach_monitoring': False})
         self.server.shared = None
         self.server.mail = None
         self.assertEqual(self.post('/api/features', {})[1],
-                         {'shared_mailbox': False, 'connected_mail': False, 'browser_queue': False, 'private_browser': False, 'private_takeover': False, 'weekly_search': False, 'breach_monitoring': False})
+                         {'account_deletion': False, 'shared_mailbox': False, 'connected_mail': False, 'browser_queue': False, 'private_browser': False, 'private_takeover': False, 'weekly_search': False, 'breach_monitoring': False})
 
     def test_private_browser_review_and_worker_are_scoped(self):
         from private_browser_jobs import PrivateBrowserJobs
@@ -693,6 +892,38 @@ class EndpointTests(unittest.TestCase):
             self.assertEqual(search.call_args.kwargs['domains'], api.pipbot.BROKER_SEARCH_DOMAINS)
             self.assertEqual(search.call_args.args[:2], ('Jane Example Chicago IL', None))
 
+    def test_grouped_broker_search_covers_list(self):
+        body = {'provider': 'tavily', 'name': 'Jane Example', 'place': 'Chicago IL',
+                'broker': 'brokers', 'consent': True, 'review': True}
+        groups = []
+        def fake_search(query, broker, key, *, domains):
+            groups.append(domains)
+            return api.pipbot.SearchResults([
+                {'title': 'Possible listing', 'url': f'https://{domains[0]}/person/{i}', 'snippet': ''}
+                for i in range(20)
+            ], None, 20)
+        with patch.object(api.pipbot, 'search_tavily', side_effect=fake_search) as search:
+            results = []
+            for group in range(6):
+                status, result = self.post('/api/search', body | {'broker_group': group})
+                self.assertEqual(status, 200)
+                self.assertEqual(result['broker_group'], group)
+                results.extend(result['results'])
+            self.assertEqual(len(results), 120)
+            self.assertEqual(tuple(domain for group in groups for domain in group),
+                             api.pipbot.BROKER_SEARCH_DOMAINS)
+            self.assertEqual(search.call_count, 6)
+
+    def test_grouped_broker_search_requires_consent_and_valid_group(self):
+        body = {'provider': 'tavily', 'name': 'Jane Example', 'place': 'Chicago IL',
+                'broker': 'brokers', 'consent': True, 'review': True}
+        with patch.object(api.pipbot, 'search_tavily') as search:
+            self.assertEqual(self.post('/api/search', body | {'consent': False, 'broker_group': 0})[0], 400)
+            for group in (True, -1, 6, '0'):
+                self.assertEqual(self.post('/api/search', body | {'broker_group': group})[0], 400)
+            self.assertEqual(self.post('/api/search', body | {'broker': 'web', 'broker_group': 0})[0], 400)
+            search.assert_not_called()
+
     def test_breach_endpoints_require_allowlist_and_healthy_worker(self):
         self.assertEqual(self.post('/api/breach/list', {})[0], 503)
         monitor = SimpleNamespace(allowed_users={USER}, status=lambda user: [])
@@ -737,10 +968,46 @@ class EndpointTests(unittest.TestCase):
         with closing(sqlite3.connect(self.server.quota.path)) as db:
             self.assertEqual(db.execute('SELECT SUM(count) FROM usage').fetchone()[0], 1)
 
+    def test_account_cleanup_waits_for_ai_worker_and_only_removes_own_results(self):
+        started = threading.Event()
+        release = threading.Event()
+
+        def wait_for_release(*args):
+            started.set()
+            release.wait(5)
+            return 'Private advice'
+
+        with patch.object(api.preview.local_ai, 'ask', side_effect=wait_for_release):
+            status, result = self.post('/api/ask', {'question': 'Help'})
+            self.assertEqual(status, 202)
+            job_id = result['job']
+            self.assertTrue(started.wait(2))
+            try:
+                self.assertFalse(self.server.jobs.delete_for_user(USER))
+                self.assertEqual(self.server.jobs.get(USER, job_id)['state'], 'pending')
+            finally:
+                release.set()
+            for _ in range(100):
+                job = self.server.jobs.get(USER, job_id)
+                if job and job['state'] == 'done':
+                    break
+                time.sleep(.01)
+            self.assertEqual(job['state'], 'done')
+            with self.server.jobs.lock:
+                self.server.jobs.jobs['other-job'] = {'user': OTHER_USER, 'state': 'done'}
+            try:
+                self.assertTrue(self.server.jobs.delete_for_user(USER))
+                self.assertIsNone(self.server.jobs.get(USER, job_id))
+                self.assertIsNotNone(self.server.jobs.get(OTHER_USER, 'other-job'))
+            finally:
+                self.server.jobs.expire('other-job')
+
     def test_rate_limit(self):
         for _ in range(10):
             self.assertNotEqual(self.post('/api/email', {'message': 'Hello'})[0], 429)
-        self.assertEqual(self.post('/api/email', {'message': 'Hello'})[0], 429)
+        status, response = self.post('/api/email', {'message': 'Hello'})
+        self.assertEqual(status, 429)
+        self.assertEqual(response['retry_after_seconds'], 61)
 
     def test_takeover_has_a_separate_bounded_rate_limit_for_allowlisted_users(self):
         from private_browser_jobs import PrivateBrowserJobs

@@ -83,6 +83,11 @@ class Handler(BaseHTTPRequestHandler):
         if (not isinstance(broker_id,str) or (broker_id not in pipbot.BROKERS and broker_id not in ('web', 'brokers')) or provider not in ('searxng','tavily')
                 or (broker_id in ('web', 'brokers') and provider != 'tavily')):
             return self.send_json(400,{'error':'Invalid broker or provider.'})
+        domains = None
+        if 'broker_group' in data:
+            if broker_id != 'brokers':
+                return self.send_json(400,{'error':'Invalid broker search group.'})
+            domains = pipbot.broker_search_group(data['broker_group'])
         name=data.get('name'); place=data.get('place','')
         extras=[data.get(field,'') for field in ('address','birthday','phone')]
         if not all(isinstance(value,str) for value in (name,place,*extras)):
@@ -104,7 +109,7 @@ class Handler(BaseHTTPRequestHandler):
             if not self.server.tavily_key: return self.send_json(400,{'error':'Tavily is not enabled. Restart with --tavily and enter your key in the server terminal.'})
             if broker_id == 'brokers':
                 results=pipbot.search_tavily(query, None, self.server.tavily_key,
-                                             domains=pipbot.BROKER_SEARCH_DOMAINS)
+                                             domains=domains if domains is not None else pipbot.BROKER_SEARCH_DOMAINS)
             else:
                 results=pipbot.search_tavily(query,broker,self.server.tavily_key)
         else: results=pipbot.search(query,broker)
@@ -112,7 +117,9 @@ class Handler(BaseHTTPRequestHandler):
                      'broker_domain':pipbot.broker_search_domain(x['url'])} for x in results[:20]]
         visible=candidates if data.get('review') is True else [x for x in candidates if pipbot.name_in_title(x['title'],name)]
         notes=[f'{name}: {reason}' for name,reason in results.engine_notes]
-        self.send_json(200,{'raw':results.raw_count,'accepted':len(results),'unavailable':results.unavailable,'notes':notes,'results':visible,'review':data.get('review') is True,'optout':broker.optout if broker else None})
+        response={'raw':results.raw_count,'accepted':len(results),'unavailable':results.unavailable,'notes':notes,'results':visible,'review':data.get('review') is True,'optout':broker.optout if broker else None}
+        if domains is not None: response['broker_group'] = data['broker_group']
+        self.send_json(200,response)
     def email(self,data):
         text=data.get('message','')
         if not isinstance(text,str) or not text.strip() or len(text)>20_000: return self.send_json(400,{'error':'Enter email text (up to 20,000 characters). Do not include attachments.'})

@@ -52,6 +52,30 @@ class TestProviders(unittest.TestCase):
                          ['https://unmask.com/person','https://www.information.com/person'])
         with self.assertRaises(p.PipError):
             p.search_tavily('Example Person',None,'fake-token',op,domains=('evil.test',))
+    def test_expanded_broker_search_classifies_reported_sites_without_trusting_lookalikes(self):
+        domains = (
+            'peoplesearcher.com', 'privaterecords.net', 'checksecrets.com', 'peoplesearch123.com',
+            'yellowbook.com', 'backgroundcheckers.net', 'peoplesmart.com', 'zabasearch.com',
+            'mugshotlook.com', 'people.yellowpages.com', 'inmatessearcher.com', 'numberguru.com',
+            'addresses.com', 'peoplesearchusa.org', 'neighborwho.com', 'anywho.com',
+            'sealedrecords.net', 'reversephonelookup.com', 'privatereports.com', 'ownerly.com',
+            'secretinfo.org', 'bumper.com', 'publicsearcher.com', 'personsearchers.com',
+            'weinform.org', 'truthrecord.org', 'freepeoplesearch.com', 'spyfly.com',
+            'kidslivesafe.com', 'searchpublicrecords.com', 'publicdatacheck.com',
+            'publicinfoservices.com', 'peoplewin.com', 'publicrecordreports.com', 'lookify.io',
+            'truthed.com',
+        )
+        op=Opener({'results':[
+            {'url':'https://people.yellowpages.com/person','title':'Candidate'},
+            {'url':'https://www.numberguru.com/person','title':'Candidate'},
+            {'url':'https://people.yellowpages.com.evil.test/person','title':'Lookalike'},
+        ]})
+        results=p.search_tavily('Example Person',None,'fake-token',op,domains=p.BROKER_SEARCH_DOMAINS)
+        self.assertTrue(set(domains).issubset(json.loads(op.request.data)['include_domains']))
+        self.assertEqual([p.broker_search_domain(item['url']) for item in results],
+                         ['people.yellowpages.com','numberguru.com'])
+        self.assertIsNone(p.broker_search_domain('https://www.yellowpages.com/person'))
+        self.assertIsNone(p.broker_search_domain('https://numberguru.com.evil.test/person'))
     def test_http_error_never_shows_key(self):
         err=HTTPError('https://api.tavily.com/search',429,'fake-token',{},None)
         with self.assertRaises(p.PipError) as cm:p.search_tavily('q',self.b,'fake-token',Opener(error=err))
