@@ -9,9 +9,12 @@ and legal requirements with the responsible operators and counsel before treatin
 
 The app uses Supabase email/password accounts, user-owned checklist rows, Tavily search, and an
 opt-in AI explanation. The shared Pip mailbox, automatic sends, and private request history are not
-available to public users. Search sends the entered name, city, state, and any optional address, birth
-date, and phone number to Tavily and its search partners with explicit per-search consent. Search details
-are cleared from the form when sent and are not saved to the matching profile. Providers may retain them.
+available to public users. Manual dashboard search sends the entered name, city, and state to Tavily
+and its search partners with explicit per-search consent. The optional address, birth date, and phone
+number stay in the browser and are compared against returned titles and snippets, not sent with these
+searches. A matching detail does not verify identity. Search details are cleared from the form when sent
+and are not saved to the matching profile. Providers may retain the name and location. Direct API clients
+and opt-in weekly searches can still send additional fields under their separate consent flows.
 Optional AI
 requests send the supplied text to the configured Ollama instance. Users must explicitly consent.
 Search supports a limited public-web query, a broker-domain query, both together, or a single broker.
@@ -27,9 +30,9 @@ Individual broker and public-web searches use one query each. The dashboard wait
 twice per search when the API's per-account minute limit is reached; other rate limits and daily quota
 failures stop the search and show partial results. It cannot search the entire internet. Results are unverified
 and may be incomplete. The dashboard lists results with the searched name in the title or URL first;
-results mentioning the name only in a snippet and other results remain available in separate expandable
-sections. They may include useful leads or generic directory pages. This heuristic does not verify
-identity and may miss name variants. The checklist review shortcut is limited to name-in-title-or-link
+results mentioning the name only in a snippet remain available in a separate expandable section.
+Results without the searched name are counted but hidden. Hidden results can still include real
+listings. The matching heuristic does not verify identity and may miss name variants. The checklist review shortcut is limited to name-in-title-or-link
 results from listed brokers; other verified listings can be added manually. Users must verify matches
 and follow each broker's official opt-out process.
 The checklist review button only pre-fills the broker host and listing URL; it does not add an entry,

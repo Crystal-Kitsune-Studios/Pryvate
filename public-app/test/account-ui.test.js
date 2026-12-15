@@ -407,7 +407,7 @@ test('combined search keeps partial results and reports a failed scope', async (
     ui.get('search-consent').checked = true;
     await ui.submit('search-form');
     assert.deepEqual(calls, [['web', undefined], ...Array.from({ length: 6 }, (_, index) => ['brokers', index])]);
-    assert.equal(ui.get('search-other-results').children.length, 1);
+    assert.equal(ui.get('search-other-results').children.length, 0);
     assert.match(ui.get('search-status').textContent, /Broker group 3: Search unavailable/);
     assert.match(ui.get('search-status').textContent, /incomplete/);
 });
@@ -434,7 +434,8 @@ test('broker groups can return more than 20 results and stop when rate limited',
  ui.get('search-consent').checked = true;
  await ui.submit('search-form');
  assert.deepEqual(calls, [0, 1, 2]);
- assert.equal(ui.get('search-other-results').children.length, 40);
+ assert.equal(ui.get('search-other-results').children.length, 0);
+ assert.match(ui.get('search-status').textContent, /40 results without the name hidden/);
  assert.match(ui.get('search-status').textContent, /Broker group 3: Daily Pip limit reached/);
  assert.match(ui.get('search-status').textContent, /Remaining groups were not searched/);
 });
@@ -463,7 +464,8 @@ test('broker search waits for the account rate limit and resumes the same group'
   await ui.submit('search-form');
   assert.deepEqual(calls, [0, 1, 1, 2, 3, 4, 5]);
   assert.deepEqual(delays, [61000]);
-  assert.equal(ui.get('search-other-results').children.length, 6);
+  assert.equal(ui.get('search-other-results').children.length, 0);
+  assert.match(ui.get('search-status').textContent, /6 results without the name hidden/);
 });
 
 test('broker search stops after two account rate-limit retries', async () => {
@@ -525,8 +527,8 @@ test('broker search displays results from all six groups', async () => {
  ui.get('search-consent').checked = true;
  await ui.submit('search-form');
  assert.deepEqual(calls, [0, 1, 2, 3, 4, 5]);
- assert.equal(ui.get('search-other-results').children.length, 120);
- assert.match(ui.get('search-status').textContent, /120 other results/);
+ assert.equal(ui.get('search-other-results').children.length, 0);
+ assert.match(ui.get('search-status').textContent, /120 results without the name hidden/);
 });
 
 test('broker search stops if the server does not support groups', async () => {
@@ -626,11 +628,11 @@ test('combined search deduplicates results from both scopes', async () => {
   ui.get('search-broker').value = 'both';
   ui.get('search-consent').checked = true;
   await ui.submit('search-form');
-  assert.equal(ui.get('search-other-results').children.length, 3);
-  assert.match(ui.get('search-status').textContent, /3 other results/);
+  assert.equal(ui.get('search-other-results').children.length, 0);
+  assert.match(ui.get('search-status').textContent, /3 results without the name hidden/);
 });
 
-test('search separates name-related links from generic pages without discarding them', async () => {
+test('search keeps name-related links and hides unrelated pages', async () => {
   const ui = setup('', [], {
     fetch: async () => ({ ok: true, headers: { get: () => 'application/json' },
       async json() { return { results: [
@@ -647,19 +649,47 @@ test('search separates name-related links from generic pages without discarding 
   await ui.submit('search-form');
   assert.equal(ui.get('search-results').children.length, 2);
   assert.equal(ui.get('search-mentions-results').children.length, 1);
-  assert.equal(ui.get('search-other-results').children.length, 1);
+  assert.equal(ui.get('search-other-results').children.length, 0);
   assert.equal(ui.get('search-mentions').hidden, false);
-  assert.equal(ui.get('search-other').hidden, false);
+  assert.equal(ui.get('search-other').hidden, true);
   assert.equal(ui.get('search-mentions-results').children[0].children.some(child => child.textContent === 'Review in checklist'), false);
-  assert.match(ui.get('search-status').textContent, /2 results with the name.*1 with the name in a snippet; 1 other result/);
+  assert.match(ui.get('search-status').textContent, /2 results with the name.*1 with the name in a snippet; 1 result without the name hidden/);
   assert.match(ui.get('search-mentions-summary').textContent, /1 result mentioning/);
-  assert.match(ui.get('search-other-summary').textContent, /1 other result/);
   await ui.authChange('SIGNED_OUT', null);
   assert.equal(ui.get('search-results').children.length, 0);
   assert.equal(ui.get('search-mentions-results').children.length, 0);
   assert.equal(ui.get('search-other-results').children.length, 0);
   assert.equal(ui.get('search-mentions').hidden, true);
   assert.equal(ui.get('search-other').hidden, true);
+});
+
+
+test('manual search keeps extra details local and never shows a shared-address relative as a match', async () => {
+  let sent;
+  const ui = setup('', [], {
+    fetch: async (_path, request) => {
+      sent = JSON.parse(request.body);
+      return { ok: true, headers: { get: () => 'application/json' }, async json() { return { results: [
+        { title: 'Alex Example', url: 'https://spokeo.com/Alex-Example', snippet: '123 Maple Street', broker_domain: 'spokeo.com' },
+        { title: 'Sam Example', url: 'https://spokeo.com/Sam-Example', snippet: '123 Maple Street', broker_domain: 'spokeo.com' },
+      ] }; } };
+    },
+  });
+  await ui.authChange('SIGNED_IN', { user: { id: 'alice' } });
+  ui.get('search-name').value = 'Alex Example';
+  ui.get('search-address').value = '123 Maple Street';
+  ui.get('search-birthday').value = '1990-01-02';
+  ui.get('search-phone').value = '555-0100';
+  ui.get('search-broker').value = 'web';
+  ui.get('search-consent').checked = true;
+  await ui.submit('search-form');
+  assert.equal('address' in sent, false);
+  assert.equal('birthday' in sent, false);
+  assert.equal('phone' in sent, false);
+  assert.equal(ui.get('search-results').children.length, 1);
+  assert.ok(ui.get('search-results').children[0].children.some(child => /extra detail.*does not verify identity/i.test(child.textContent)));
+  assert.equal(ui.get('search-other-results').children.length, 0);
+  assert.match(ui.get('search-status').textContent, /1 result without the name hidden/);
 });
 
 test('breach results and entered address are cleared on sign-out', async () => {
@@ -707,26 +737,22 @@ test('public search requires consent and distinguishes listed brokers from other
   ui.get('search-broker').value = 'web';
   ui.get('search-consent').checked = true;
   await ui.submit('search-form');
-  assert.equal(calls.length, 0);
-  assert.match(ui.get('search-status').textContent, /consent/);
-  ui.get('search-sensitive-consent').checked = true;
-  await ui.submit('search-form');
+  assert.equal(calls.length, 1);
   assert.equal(calls[0][0], '/api/search');
   assert.equal(calls[0][1].broker, 'web');
   assert.equal(calls[0][1].place, 'Example City CA');
-  assert.equal(calls[0][1].address, '123 Example St');
+  assert.equal('address' in calls[0][1], false);
+  assert.equal('birthday' in calls[0][1], false);
+  assert.equal('phone' in calls[0][1], false);
   assert.equal(ui.get('search-name').value, '');
   assert.equal(ui.get('search-phone').value, '');
   assert.equal(ui.get('search-consent').checked, false);
-  const row = ui.get('search-other-results').children[0];
-  assert.ok(row.children.some(child => child.textContent.includes('Other public-web result')));
-  assert.equal(row.children.some(child => child.textContent === 'Review in checklist'), false);
+  assert.equal(ui.get('search-other-results').children.length, 0);
   const brokerRow = ui.get('search-results').children[0];
   assert.ok(brokerRow.children.some(child => child.textContent.includes('Site on our broker search list')));
   brokerRow.children.find(child => child.textContent === 'Review in checklist').handlers.click();
   assert.equal(ui.get('broker').value, 'Spokeo');
   assert.equal(ui.get('listing').value, 'https://www.spokeo.com/person');
-  assert.equal(ui.get('search-other-results').children[1].children.some(child => child.textContent === 'Review in checklist'), false);
   assert.equal(ui.get('optout').value, '');
   assert.equal(ui.rows.length, 0);
   assert.match(ui.get('entries-status').textContent, /Verify/);

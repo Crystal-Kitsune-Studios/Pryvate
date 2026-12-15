@@ -1831,10 +1831,23 @@ if (!url || !key) {
     }
     return [result.title, path].some(value => searchTextHasName(value, name));
   }
-  function appendSearchResult(list, result, nameInTitleOrLink) {
+  function searchHasDetail(result, details) {
+    const tokens = value => String(value || '').normalize('NFKC').toLocaleLowerCase().match(/[\p{L}\p{N}]+/gu) || [];
+    const textFields = [result.title, result.snippet];
+    return details.some(detail => {
+      const wanted = tokens(detail);
+      if (!wanted.length) return false;
+      return textFields.some(field => {
+        const words = tokens(field);
+        return words.some((_, i) => wanted.every((part, offset) => words[i + offset] === part));
+      });
+    });
+  }
+  function appendSearchResult(list, result, nameInTitleOrLink, details = []) {
     const item = document.createElement('li');
     const href = safeUrl(result.url);
     item.append(link(result.title, result.url), text('p', result.snippet));
+    if (searchHasDetail(result, details)) item.append(text('p', 'An extra detail appears in this result. This does not verify identity.'));
     if (href) {
       const host = new URL(href).hostname;
       const domain = result.broker_domain;
@@ -1864,14 +1877,11 @@ if (!url || !key) {
     $('search-mentions-results').replaceChildren(); $('search-mentions').hidden = true; $('search-mentions').open = false;
     $('search-other-results').replaceChildren(); $('search-other').hidden = true; $('search-other').open = false;
     const button = event.currentTarget.querySelector('button'); button.disabled = true;
+    // Use name and location for discovery. Address and other details stay in the browser
+    // for tentative comparison, so shared-address pages cannot drive the provider query.
+    const localDetails = [$('search-address').value, $('search-birthday').value, $('search-phone').value];
     const body = { name: $('search-name').value, place: [$('search-place').value, $('search-state').value].filter(Boolean).join(' '),
-      address: $('search-address').value, birthday: $('search-birthday').value, phone: $('search-phone').value,
-      broker: $('search-broker').value, provider: 'tavily', consent: $('search-consent').checked,
-      sensitive_consent: $('search-sensitive-consent').checked, review: true };
-    if ((body.address || body.birthday || body.phone) && body.sensitive_consent !== true) {
-      button.disabled = false;
-      return message('search-status', 'Confirm consent before sending address, birth date or phone.');
-    }
+      broker: $('search-broker').value, provider: 'tavily', consent: $('search-consent').checked, review: true };
     event.currentTarget.reset();
     message('search-status', 'Searching Tavily…');
     try {
@@ -1921,29 +1931,25 @@ if (!url || !key) {
         }
       }
       if (body.broker !== 'web' && body.broker !== 'both' && body.broker !== 'brokers'
-          && !body.address && !body.birthday && !body.phone && failures.length === 0) {
+          && !localDetails.some(detail => detail.trim()) && failures.length === 0) {
         lastSearch = { name: body.name, place: body.place, broker: body.broker,
           results: results.slice(0, 10).map(({ title, snippet }) => ({ title, snippet })) };
       }
       let named = 0, mentions = 0, other = 0;
       for (const result of results) {
         if (searchResultHasName(result, body.name)) {
-          named++; appendSearchResult($('search-results'), result, true);
+          named++; appendSearchResult($('search-results'), result, true, localDetails);
         } else if (searchTextHasName(result.snippet, body.name)) {
-          mentions++; appendSearchResult($('search-mentions-results'), result, false);
+          mentions++; appendSearchResult($('search-mentions-results'), result, false, localDetails);
         } else {
-          other++; appendSearchResult($('search-other-results'), result, false);
+          other++;
         }
       }
       if (mentions) {
         message('search-mentions-summary', `${mentions} result${mentions === 1 ? '' : 's'} mentioning the name in a snippet`);
         $('search-mentions').hidden = false;
       }
-      if (other) {
-        message('search-other-summary', `${other} other result${other === 1 ? '' : 's'} without the name in the title, link or snippet`);
-        $('search-other').hidden = false;
-      }
-      message('search-status', `${named} result${named === 1 ? '' : 's'} with the name in the title or link; ${mentions} with the name in a snippet; ${other} other result${other === 1 ? '' : 's'}. Search is incomplete; verify each result independently.${failures.length ? ` Failed: ${failures.join('; ')}` : ''}`);
+      message('search-status', `${named} result${named === 1 ? '' : 's'} with the name in the title or link; ${mentions} with the name in a snippet; ${other} result${other === 1 ? '' : 's'} without the name hidden. Search is incomplete; verify each result independently.${failures.length ? ` Failed: ${failures.join('; ')}` : ''}`);
     } finally { button.disabled = false; }
   });
   $('mail-form').addEventListener('submit', async event => {
