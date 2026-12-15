@@ -41,12 +41,12 @@ function setup(search = '', initialEntries = [], options = {}) {
         document.getElementById('shared-state').value = '';
       }
       if (this.id === 'search-form') {
-        for (const id of ['search-name', 'search-place', 'search-state', 'search-address', 'search-birthday', 'search-phone']) document.getElementById(id).value = '';
+        for (const id of ['search-name', 'search-place', 'search-state', 'search-state-other', 'search-address', 'search-birthday', 'search-phone']) document.getElementById(id).value = '';
         for (const id of ['search-consent', 'search-sensitive-consent']) document.getElementById(id).checked = false;
         document.getElementById('search-broker').value = 'brokers';
       }
       if (this.id === 'signup-onboarding-form') {
-        for (const id of ['onboarding-name', 'onboarding-city', 'onboarding-state']) document.getElementById(id).value = '';
+        for (const id of ['onboarding-name', 'onboarding-city', 'onboarding-state', 'onboarding-state-other']) document.getElementById(id).value = '';
       }
     }
     setAttribute(name, value) { this.attributes[name] = value; }
@@ -376,6 +376,53 @@ test('signup onboarding is account-bound and prepares a search without sending i
   assert.equal(ui.get('signup-onboarding').hidden, true);
   assert.equal(ui.localData.has('pryvate-signup-onboarding'), false);
   assert.equal(ui.calls.length, 0);
+});
+
+test('state dropdown transfers other locations through onboarding and search', async () => {
+  let sent;
+  const ui = setup('', [], { fetch: async (_path, request) => {
+    sent = JSON.parse(request.body);
+    return { ok: true, headers: { get: () => 'application/json' }, async json() { return { results: [] }; } };
+  } });
+  await ui.authChange('SIGNED_IN', { user: { id: 'alice' } });
+  ui.get('onboarding-name').value = 'Jane Doe';
+  ui.get('onboarding-city').value = 'Toronto';
+  ui.get('onboarding-state').value = 'other';
+  ui.get('onboarding-state').handlers.change();
+  assert.equal(ui.get('onboarding-state-other-label').hidden, false);
+  ui.get('onboarding-state-other').value = 'Ontario';
+  await ui.submit('signup-onboarding-form');
+  assert.equal(ui.get('search-state').value, 'other');
+  assert.equal(ui.get('search-state-other').value, 'Ontario');
+  assert.equal(ui.get('search-state-other-label').hidden, false);
+  ui.get('search-broker').value = 'web';
+  ui.get('search-consent').checked = true;
+  await ui.submit('search-form');
+  assert.equal(sent.place, 'Toronto Ontario');
+  assert.equal(ui.get('search-state-other').value, '');
+  assert.equal(ui.get('search-state-other-label').hidden, true);
+});
+
+test('state menus include all states, DC, territories and an other option', () => {
+  const html = readFileSync(new URL('../index.html', import.meta.url), 'utf8');
+  for (const id of ['onboarding-state', 'search-state']) {
+    const menu = html.match(new RegExp(`<select id="${id}">([\\s\\S]*?)</select>`))[1];
+    const values = [...menu.matchAll(/<option value="([^"]+)"/g)].map(match => match[1]);
+    assert.equal(values.length, 57);
+    assert.equal(new Set(values).size, values.length);
+    for (const value of ['IL', 'WI', 'DC', 'PR', 'GU', 'other']) assert.ok(values.includes(value));
+  }
+});
+
+test('changing the state dropdown clears the old custom location', async () => {
+  const ui = setup();
+  ui.get('search-state').value = 'other';
+  ui.get('search-state').handlers.change();
+  ui.get('search-state-other').value = 'Ontario';
+  ui.get('search-state').value = 'IL';
+  ui.get('search-state').handlers.change();
+  assert.equal(ui.get('search-state-other').value, '');
+  assert.equal(ui.get('search-state-other-label').hidden, true);
 });
 
 test('signup onboarding can be skipped without saving search details', async () => {
