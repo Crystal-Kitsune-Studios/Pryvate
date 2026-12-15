@@ -51,6 +51,19 @@ if (location.hash.startsWith('#mail-callback?')) {
 let handleMailCallback = () => {};
 
 function message(id, text) { $(id).textContent = text; }
+function syncOtherState(prefix) {
+  const other = $(`${prefix}-state`).value === 'other';
+  $(`${prefix}-state-other-label`).hidden = !other;
+  if (!other) $(`${prefix}-state-other`).value = '';
+}
+function stateValue(prefix) {
+  return $(`${prefix}-state`).value === 'other'
+    ? $(`${prefix}-state-other`).value.trim() : $(`${prefix}-state`).value;
+}
+for (const prefix of ['onboarding', 'search']) {
+  $(`${prefix}-state`).addEventListener('change', () => syncOtherState(prefix));
+}
+
 let passwordEstimator = null;
 async function updatePasswordStrength() {
   const password = $('password').value;
@@ -197,6 +210,7 @@ function setView(user) {
     $('mail-google').hidden = true; $('mail-microsoft').hidden = true;
     $('mail-connect-consent').checked = false;
     for (const id of ['search-form', 'mail-form', 'ask-form']) $(id).reset();
+    syncOtherState('search');
     for (const id of ['search-status', 'mail-status', 'mail-result', 'ask-status', 'ask-result']) message(id, '');
     $('search-results').replaceChildren();
     $('search-mentions-results').replaceChildren();
@@ -737,8 +751,11 @@ if (!url || !key) {
     event.preventDefault();
     $('search-name').value = $('onboarding-name').value.trim();
     $('search-place').value = $('onboarding-city').value.trim();
-    $('search-state').value = $('onboarding-state').value.trim();
+    $('search-state').value = $('onboarding-state').value;
+    $('search-state-other').value = $('onboarding-state-other').value.trim();
+    syncOtherState('search');
     $('signup-onboarding-form').reset();
+    syncOtherState('onboarding');
     localStorage.removeItem(onboardingKey);
     $('signup-onboarding').hidden = true;
     $('search-tool').open = true;
@@ -747,6 +764,7 @@ if (!url || !key) {
   });
   $('onboarding-skip').addEventListener('click', () => {
     $('signup-onboarding-form').reset();
+    syncOtherState('onboarding');
     localStorage.removeItem(onboardingKey);
     $('signup-onboarding').hidden = true;
   });
@@ -1880,9 +1898,10 @@ if (!url || !key) {
     // Use name and location for discovery. Address and other details stay in the browser
     // for tentative comparison, so shared-address pages cannot drive the provider query.
     const localDetails = [$('search-address').value, $('search-birthday').value, $('search-phone').value];
-    const body = { name: $('search-name').value, place: [$('search-place').value, $('search-state').value].filter(Boolean).join(' '),
+    const body = { name: $('search-name').value, place: [$('search-place').value, stateValue('search')].filter(Boolean).join(' '),
       broker: $('search-broker').value, provider: 'tavily', consent: $('search-consent').checked, review: true };
     event.currentTarget.reset();
+    syncOtherState('search');
     message('search-status', 'Searching Tavily…');
     try {
       const scopes = body.broker === 'both' ? ['web', 'brokers'] : [body.broker];
@@ -1949,7 +1968,9 @@ if (!url || !key) {
         message('search-mentions-summary', `${mentions} result${mentions === 1 ? '' : 's'} mentioning the name in a snippet`);
         $('search-mentions').hidden = false;
       }
-      message('search-status', `${named} result${named === 1 ? '' : 's'} with the name in the title or link; ${mentions} with the name in a snippet; ${other} result${other === 1 ? '' : 's'} without the name hidden. Search is incomplete; verify each result independently.${failures.length ? ` Failed: ${failures.join('; ')}` : ''}`);
+      const noMatches = !named && !mentions && !failures.length
+        ? ' No matching name appeared in the returned text. Try another name variation or one broker; another search uses credits.' : '';
+      message('search-status', `${named} result${named === 1 ? '' : 's'} with the name in the title or link; ${mentions} with the name in a snippet; ${other} result${other === 1 ? '' : 's'} without the name hidden. Search is incomplete; verify each result independently.${failures.length ? ` Failed: ${failures.join('; ')}` : ''}${noMatches}`);
     } finally { button.disabled = false; }
   });
   $('mail-form').addEventListener('submit', async event => {
