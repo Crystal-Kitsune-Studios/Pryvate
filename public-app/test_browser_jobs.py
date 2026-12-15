@@ -2,6 +2,7 @@ import os
 import sqlite3
 import tempfile
 import unittest
+from contextlib import closing
 
 from browser_jobs import BrowserJobs
 
@@ -47,6 +48,42 @@ class BrowserJobTests(unittest.TestCase):
         self.jobs.create(USER)
         self.assertIsNone(self.jobs.create(USER))
         self.assertIsNotNone(self.jobs.create(OTHER_USER))
+
+    def test_account_cleanup_removes_queued_jobs_only_for_owner(self):
+        self.jobs.create(USER)
+        other = self.jobs.create(OTHER_USER)
+        self.assertTrue(self.jobs.delete_for_user(USER))
+        self.assertEqual(self.jobs.list_for_user(USER), [])
+        self.assertEqual(self.jobs.claim(), {'id': other['id']})
+
+    def test_account_cleanup_waits_for_running_mock_worker(self):
+        job_id = self.jobs.create(USER)['id']
+        self.jobs.claim()
+        self.assertFalse(self.jobs.delete_for_user(USER))
+        self.jobs.await_review(job_id)
+        self.assertFalse(self.jobs.delete_for_user(USER))
+        self.jobs.review(USER, job_id, True)
+        self.assertFalse(self.jobs.delete_for_user(USER))
+        self.jobs.finish(job_id, True)
+        self.assertTrue(self.jobs.delete_for_user(USER))
+        self.assertEqual(self.jobs.list_for_user(USER), [])
+
+    def test_account_cleanup_does_not_assume_worker_stopped_after_rejection_or_timeout(self):
+        job_id = self.jobs.create(USER)['id']
+        self.jobs.claim()
+        self.jobs.await_review(job_id)
+        self.jobs.review(USER, job_id, False)
+        self.assertFalse(self.jobs.delete_for_user(USER))
+        self.jobs.finish(job_id, True)
+        self.assertTrue(self.jobs.delete_for_user(USER))
+
+        self.jobs.create(USER)
+        self.jobs.claim()
+        with closing(sqlite3.connect(self.jobs.path)) as db:
+            db.execute('UPDATE browser_jobs SET updated_at = 0')
+            db.commit()
+        self.assertIsNone(self.jobs.claim())
+        self.assertFalse(self.jobs.delete_for_user(USER))
 
     def test_only_owner_can_dismiss_terminal_jobs(self):
         job_id = self.jobs.create(USER)['id']

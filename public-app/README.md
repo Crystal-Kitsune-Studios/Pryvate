@@ -9,18 +9,32 @@ and legal requirements with the responsible operators and counsel before treatin
 
 The app uses Supabase email/password accounts, user-owned checklist rows, Tavily search, and an
 opt-in AI explanation. The shared Pip mailbox, automatic sends, and private request history are not
-available to public users. Search sends the entered name, city, state, and any optional address, birth
-date, and phone number to Tavily and its search partners with explicit per-search consent. Search details
-are cleared from the form when sent and are not saved to the matching profile. Providers may retain them.
+available to public users. Manual dashboard search sends the entered name, city, and state to Tavily
+and its search partners with explicit per-search consent. The optional address, birth date, and phone
+number stay in the browser and are compared against returned titles and snippets, not sent with these
+searches. A matching detail does not verify identity. Search details are cleared from the form when sent
+and are not saved to the matching profile. Providers may retain the name and location. Direct API clients
+and opt-in weekly searches can still send additional fields under their separate consent flows.
 Optional AI
 requests send the supplied text to the configured Ollama instance. Users must explicitly consent.
 Search supports a limited public-web query, a broker-domain query, both together, or a single broker.
+The dashboard defaults to the broker-domain query. Results from other sites are labeled separately
+and do not have a broker checklist review button; users can still add entries manually.
 The broker-domain query filters Tavily's index to the domains in `BROKER_SEARCH_DOMAINS`, including
-UnMask and Information.com. This is a maintained search list, not a guarantee each site is indexed,
-available, or searched; it does not establish an official removal process. Each query returns at most
-20 results and the combined option uses two search allowances and up to two Tavily calls. Partial
-failures are displayed. It cannot search the entire internet. Results are unverified
-and may be incomplete; users must verify matches and follow each broker's official opt-out process.
+sites reported by other services as possible data-broker sources. Inclusion is not verification of
+the site or any listing, or a guarantee each site is indexed, available, or searched; it does not
+establish an official removal process. The dashboard divides the broker list into six groups and sends
+one Tavily query per group, using up to six daily search allowances and six Tavily credits; each query
+returns at most 20 results. The combined option adds one public-web query, allowance and credit.
+Individual broker and public-web searches use one query each. The dashboard waits and retries up to
+twice per search when the API's per-account minute limit is reached; other rate limits and daily quota
+failures stop the search and show partial results. It cannot search the entire internet. Results are unverified
+and may be incomplete. The dashboard lists results with the searched name in the title or URL first;
+results mentioning the name only in a snippet remain available in a separate expandable section.
+Results without the searched name are counted but hidden. Hidden results can still include real
+listings. The matching heuristic does not verify identity and may miss name variants. The checklist review shortcut is limited to name-in-title-or-link
+results from listed brokers; other verified listings can be added manually. Users must verify matches
+and follow each broker's official opt-out process.
 The checklist review button only pre-fills the broker host and listing URL; it does not add an entry,
 verify a match, identify the official opt-out page, or submit a removal request.
 The test shared-mailbox flow asks for the user's residence state independently of the listing.
@@ -91,6 +105,15 @@ For public signups and password resets, configure a custom SMTP sender in Supaba
 is restricted to project team addresses and is not suitable for production.
 The main site's account links open `/?signup=1` for the create-account view. Signed-in users can
 open Account to see their email, change their password, or find the account-deletion contact.
+Signup asks users to confirm their password and then directs them to verify their email. After
+verification, an optional name and location can prefill the search form without saving a profile or
+sending a search; the user must review and consent separately. The browser stores the signup email
+locally until this step is completed or skipped so it only appears for the matching account.
+The signup password-strength estimate runs locally and is advisory; it does not check leaked passwords.
+Getting-started steps are marked by the user and synced to their account; their onboarding questions
+can be reopened from the dashboard. Apply `migrations/20261206-getting-started.sql` after the MFA
+migration and before deploying this dashboard. Run `test/getting-started-rls.sql` in a transaction
+against the new table to verify isolation before enabling it.
 Checklist follow-up dates are saved with the user's entries and shown in the dashboard; they do not
 send notifications. Search, filters, counts and suggested next steps apply to the most recent 200
 entries loaded in the dashboard. For an existing deployment, apply
@@ -185,12 +208,71 @@ and privacy review before wider use.
 
 Before finalizing the privacy-policy draft, the operator and counsel must confirm:
 
-- Who monitors `privacy@pryvate.me` and handles deletion requests, identity verification, and response deadlines.
+- Delivery to `privacy@pryvate.me`, the deletion workflow, identity verification, and response deadlines.
 - Retention and deletion periods for Supabase, encrypted local databases, logs, backups, Mailcow, and
   broker correspondence, including any copies outside Pryvate's control.
 - Tavily, Cloudflare, Supabase, email-provider, and Ollama processing and retention terms, including
   whether current production logging or provider settings affect the no-training statement.
 - Applicable notices, user rights, contact details, and the legal basis for each feature and jurisdiction.
+
+### Account deletion support procedure
+
+The CKS customer support team monitors `privacy@pryvate.me`. Dashboard self-service deletion is
+disabled by default and has not been deployed or tested against a real Supabase project. Do not
+enable it before independent security review, a complete storage inventory and an end-to-end test
+with an authorized disposable account.
+
+The implementation is restricted to an explicit test-account allowlist. It requires a fresh password
+sign-in and, when enrolled, a fresh authenticator challenge. It blocks other API work for that
+account, refuses deletion while in-process work is active, requires
+connected mailboxes to be disconnected, and removes configured local account data after Supabase
+confirms account deletion. Users must revoke provider access separately. Active or uncertain
+browser jobs can require support intervention. Backups and copies already sent to providers or brokers
+are not deleted by this workflow.
+
+Only a single API instance may run: all existing and legacy instances must be stopped before it is
+started. Its lock prevents two deletion-enabled processes sharing the same journal, but cannot fence
+a process using another journal or an older version. The operator must verify that *all* live and
+historical account stores are configured on this instance and that no separate worker can retain or
+write account data outside the coordinated stores. Do not rely on an unset feature flag as evidence
+that an old database or external worker contains no data. Protect and review database backups,
+Supabase Storage ownership, shared mailbox messages, provider grants and copies separately.
+
+After review, enable only with `PRYVATE_DELETION_ENABLED=1`,
+`PRYVATE_DELETION_SINGLE_INSTANCE=1`, `PRYVATE_DELETION_INVENTORY_CONFIRMED=1`,
+`PRYVATE_DELETION_KEY_FILE` pointing to a private regular file containing the Supabase administrator
+key, `PRYVATE_DELETION_JOURNAL` pointing inside a private directory, and
+`PRYVATE_DELETION_TEST_USERS` containing comma-separated, explicitly authorized test-account UUIDs.
+The key can delete any
+account: restrict access, never put it in the frontend or Git, and rotate it if exposed. The journal
+and its lock are private files. A pending journal entry indicates an interrupted or uncertain
+deletion and blocks that account's API access after restart. An authorized operator must verify
+whether the correct Supabase account was deleted, stop its work, clean and verify every store, and
+resolve the request before removing that entry; never assume a timeout meant deletion failed.
+
+The following email-support procedure is proposed and must be exercised with a disposable test
+account and confirmed by the responsible operators before it is relied on.
+
+1. Record the request securely and identify the account in Supabase. Do not treat the From header,
+   an account ID, or a request to change the account email as proof of ownership. Never ask for a
+   password, an authenticator code, or a password-reset link.
+2. Verify control of the registered email through a fresh, single-use random challenge sent to the
+   address obtained from Supabase, not an address supplied in the request. Limit its lifetime and
+   access, and invalidate it after use. If the registered mailbox is inaccessible or verification
+   is uncertain, escalate; do not delete the account on unverified evidence.
+3. Confirm the user's explicit request for permanent account deletion and explain that backups,
+   messages already sent, and provider or broker copies may remain. Ask the user to disconnect
+   connected mailboxes and revoke permissions with Google or Microsoft. Have an authorized operator
+   stop any active test-feature monitoring and account-specific work before deletion.
+4. An authorized operator verifies the account ID and deletes only that account through Supabase
+   Authentication. Confirm the correct account is absent and its checklist and getting-started rows
+   are gone. Deletion invalidates refresh sessions, but already-issued access tokens can remain valid
+   until they expire. On failure or an uncertain result, investigate before retrying.
+5. Verify cleanup of any account-specific local test data, including shared requests, profiles,
+   weekly and breach searches, connected mail, follow-ups, and browser jobs. Existing cleanup
+   workers cover some, not all, of these stores; unresolved records or in-flight work must be
+   escalated rather than reported as fully deleted. Confirm the outcome to the user, including
+   known remaining copies. Do not promise backup or third-party deletion that has not been verified.
 
 For private testing only, `deploy/configure-shared-test.py` asks for the confirmed account ID,
 explicit permission to send a test email to Pip's own mailbox, and the mailbox password with hidden

@@ -15,7 +15,9 @@ let revision = 0;
 let recovering = false;
 let viewRecovering = false;
 let loadEntries = () => {};
+let loadGettingStarted = () => {};
 let loadFeatures = () => {};
+let showDeletionCaptcha = () => {};
 let loadBrowserJobs = () => {};
 let browserJobTimer = null;
 let privateJobTimer = null;
@@ -27,6 +29,8 @@ let lastSearch = null;
 let dashboardCounts = null;
 let checklistEntries = null;
 let loadSequence = 0;
+let gettingStartedSequence = 0;
+const gettingStartedSteps = ['privacy', 'search', 'entry'];
 let mailReadSequence = 0;
 let sharedReadSequence = 0;
 let sharedDraftId = null;
@@ -34,9 +38,11 @@ let profileSequence = 0;
 let weeklySequence = 0;
 let breachSequence = 0;
 let featureSequence = 0;
+let deletionClient = null;
 const pendingEntries = new Set();
 const dateDrafts = new Map();
 let signupMode = new URLSearchParams(location.search).get('signup') === '1';
+const onboardingKey = 'pryvate-signup-onboarding';
 let mailCallback = null;
 if (location.hash.startsWith('#mail-callback?')) {
   mailCallback = new URLSearchParams(location.hash.slice('#mail-callback?'.length));
@@ -45,6 +51,32 @@ if (location.hash.startsWith('#mail-callback?')) {
 let handleMailCallback = () => {};
 
 function message(id, text) { $(id).textContent = text; }
+let passwordEstimator = null;
+async function updatePasswordStrength() {
+  const password = $('password').value;
+  const email = $('email').value.trim();
+  $('password-strength').hidden = !signupMode || !password;
+  if (!signupMode || !password) {
+    $('password-strength-bar').value = 0;
+    message('password-strength-status', '');
+    return;
+  }
+  $('password-strength-bar').value = 0;
+  message('password-strength-status', 'Checking…');
+  try {
+    passwordEstimator ||= import('zxcvbn').then(module => module.default);
+    const estimate = await passwordEstimator;
+    if (!signupMode || $('password').value !== password || $('email').value.trim() !== email) return;
+    const result = estimate(password, email ? [email, email.split('@')[0]] : []);
+    $('password-strength-bar').value = result.score + 1;
+    message('password-strength-status', ['Very weak', 'Weak', 'Fair', 'Good', 'Strong'][result.score]);
+  } catch {
+    passwordEstimator = null;
+    if (!signupMode || $('password').value !== password || $('email').value.trim() !== email) return;
+    $('password-strength-bar').value = 0;
+    message('password-strength-status', 'Password strength estimate unavailable.');
+  }
+}
 function setAuthMode(signup) {
   signupMode = signup;
   message('auth-title', signup ? 'Create your account' : 'Welcome to Pryvate');
@@ -52,7 +84,14 @@ function setAuthMode(signup) {
   message('auth-submit', signup ? 'Create account' : 'Sign in');
   message('signup', signup ? 'Already have an account? Sign in' : 'Create account');
   $('password').autocomplete = signup ? 'new-password' : 'current-password';
+  $('password-confirm-label').hidden = !signup;
+  $('password-confirm').required = signup;
+  $('password-confirm').value = '';
+  $('auth-form').hidden = false;
+  $('signup-verification').hidden = true;
+  $('reset').hidden = signup;
   message('auth-status', '');
+  updatePasswordStrength();
 }
 function setAccountView() {
   const active = !!currentUser && !recovering;
@@ -60,6 +99,7 @@ function setAccountView() {
   const fromAccount = !$('account').hidden;
   $('private').hidden = !active || account;
   $('account').hidden = !account;
+  if (account && !$('account-delete-card').hidden) showDeletionCaptcha();
   if (active && fromAccount && !account) {
     const target = { '#checklist': 'checklist', '#pip-requests': 'pip-requests', '#pip-tools': 'pip-tools' }[location.hash];
     if (target) $(target).scrollIntoView();
@@ -90,11 +130,19 @@ function setView(user) {
   viewRecovering = recovering;
   if (identityChanged) {
     lastSearch = null; dashboardCounts = null;
+    $('signup-onboarding-form').reset();
     dateDrafts.clear();
     $('checklist-search').value = '';
     $('checklist-filter').value = 'all';
     $('account-password-form').reset();
     message('account-status', '');
+    deletionClient = null;
+    $('account-delete-form').reset();
+    $('account-delete-code').value = '';
+    $('account-delete-form').hidden = false;
+    $('account-delete-mfa-form').hidden = true;
+    $('account-delete-card').hidden = true;
+    message('account-delete-status', '');
     message('mail-connect-status', '');
     mailReadSequence++;
     $('mail-connections').replaceChildren();
@@ -151,8 +199,22 @@ function setView(user) {
     for (const id of ['search-form', 'mail-form', 'ask-form']) $(id).reset();
     for (const id of ['search-status', 'mail-status', 'mail-result', 'ask-status', 'ask-result']) message(id, '');
     $('search-results').replaceChildren();
+    $('search-mentions-results').replaceChildren();
+    $('search-mentions').hidden = true;
+    $('search-mentions').open = false;
+    $('search-other-results').replaceChildren();
+    $('search-other').hidden = true;
+    $('search-other').open = false;
   }
   currentUser = user;
+  gettingStartedSequence++;
+  for (const step of gettingStartedSteps) {
+    $(`getting-started-${step}`).checked = false;
+    $(`getting-started-${step}`).disabled = true;
+  }
+  $('getting-started-retry').hidden = true;
+  message('getting-started-status', user && !recovering ? 'Loading your progress…' : '');
+  $('signup-onboarding').hidden = !user || recovering || localStorage.getItem(onboardingKey) !== user.email?.trim().toLowerCase();
   message('account-email', user?.email || '');
   message('account-id', user?.id || '');
   $('auth').hidden = !!user || recovering;
@@ -170,7 +232,7 @@ function setView(user) {
   dashboardCounts = null;
   renderStats(null);
   message('entries-status', '');
-  if (user && !recovering) { loadEntries(revision); loadFeatures(revision); handleMailCallback(); }
+  if (user && !recovering) { loadEntries(revision); loadGettingStarted(revision); loadFeatures(revision); handleMailCallback(); }
 }
 setAuthMode(signupMode);
 window.addEventListener('hashchange', setAccountView);
@@ -201,6 +263,8 @@ if (!url || !key) {
   });
   let captchaToken = null;
   let captchaWidget = null;
+  let deletionCaptchaToken = null;
+  let deletionCaptchaWidget = null;
   let authBusy = false;
   let authRevision = 0;
   let enrollmentId = null;
@@ -401,10 +465,20 @@ if (!url || !key) {
         'expired-callback': () => { captchaToken = null; },
         'error-callback': () => { captchaToken = null; message('auth-status', 'Security verification failed. Please reload and try again.'); }
       });
+      if (!$('account').hidden && !$('account-delete-card').hidden) showDeletionCaptcha();
     };
     script.onerror = () => message('auth-status', 'Could not load security verification. Please reload and try again.');
     document.head.append(script);
   }
+  showDeletionCaptcha = () => {
+    if (!turnstileKey || deletionCaptchaWidget !== null || !window.turnstile) return;
+    deletionCaptchaWidget = window.turnstile.render('#account-delete-captcha', {
+      sitekey: turnstileKey,
+      callback: token => { deletionCaptchaToken = token; message('account-delete-status', ''); },
+      'expired-callback': () => { deletionCaptchaToken = null; },
+      'error-callback': () => { deletionCaptchaToken = null; message('account-delete-status', 'Security verification failed. Reload and try again.'); },
+    });
+  };
   async function authRequest(action) {
     if (authBusy) return;
     if (turnstileKey && !captchaToken) return message('auth-status', 'Complete the security verification first.');
@@ -422,6 +496,58 @@ if (!url || !key) {
       buttons.forEach(button => { button.disabled = false; });
     }
   }
+  loadGettingStarted = async viewRevision => {
+    const userId = currentUser.id, sequence = ++gettingStartedSequence;
+    for (const step of gettingStartedSteps) $(`getting-started-${step}`).disabled = true;
+    $('getting-started-retry').hidden = true;
+    message('getting-started-status', 'Loading your progress…');
+    try {
+      const { data, error } = await supabase.from('pryvate_getting_started')
+        .select('step, completed').eq('user_id', userId);
+      if (viewRevision !== revision || sequence !== gettingStartedSequence) return;
+      if (error) throw error;
+      for (const step of gettingStartedSteps) {
+        $(`getting-started-${step}`).checked = data.some(row => row.step === step && row.completed === true);
+        $(`getting-started-${step}`).disabled = false;
+      }
+      message('getting-started-status', '');
+    } catch {
+      if (viewRevision !== revision || sequence !== gettingStartedSequence) return;
+      message('getting-started-status', 'Could not load your progress. Try again.');
+      $('getting-started-retry').hidden = false;
+    }
+  };
+  $('getting-started-retry').addEventListener('click', () => {
+    if (currentUser && !recovering) loadGettingStarted(revision);
+  });
+  for (const step of gettingStartedSteps) {
+    const checkbox = $(`getting-started-${step}`);
+    checkbox.addEventListener('change', async () => {
+      if (!currentUser || recovering || checkbox.disabled) return;
+      const userId = currentUser.id, viewRevision = revision, completed = checkbox.checked;
+      checkbox.disabled = true;
+      message('getting-started-status', 'Saving progress…');
+      try {
+        const { error } = await supabase.from('pryvate_getting_started')
+          .upsert({ user_id: userId, step, completed }, { onConflict: 'user_id,step' });
+        if (viewRevision !== revision) return;
+        if (error) throw error;
+        message('getting-started-status', 'Progress saved.');
+      } catch {
+        if (viewRevision !== revision) return;
+        checkbox.checked = !completed;
+        message('getting-started-status', 'Could not save your progress. Try again.');
+      } finally {
+        if (viewRevision === revision) checkbox.disabled = false;
+      }
+    });
+  }
+  $('getting-started-onboarding').addEventListener('click', () => {
+    if (!currentUser || recovering) return;
+    $('signup-onboarding').hidden = false;
+    $('signup-onboarding').scrollIntoView();
+    $('onboarding-name').focus();
+  });
   function renderEntries() {
     if (!checklistEntries) return;
     dashboardCounts = countStatuses(checklistEntries);
@@ -570,19 +696,60 @@ if (!url || !key) {
   }
   $('auth-form').addEventListener('submit', event => {
     event.preventDefault();
+    if (signupMode && $('password').value !== $('password-confirm').value) {
+      message('auth-status', 'Passwords do not match.');
+      return;
+    }
     authRequest(async token => {
       const creating = signupMode;
       message('auth-status', creating ? 'Creating account…' : 'Signing in…');
       const credentials = { email: $('email').value.trim(), password: $('password').value };
-      const { error } = creating
-        ? await supabase.auth.signUp({ ...credentials, options: { emailRedirectTo: location.origin + '/', captchaToken: token || undefined } })
-        : await supabase.auth.signInWithPassword({ ...credentials, options: { captchaToken: token || undefined } });
+      if (creating) localStorage.setItem(onboardingKey, credentials.email.toLowerCase());
+      let result;
+      try {
+        result = creating
+          ? await supabase.auth.signUp({ ...credentials, options: { emailRedirectTo: location.origin + '/', captchaToken: token || undefined } })
+          : await supabase.auth.signInWithPassword({ ...credentials, options: { captchaToken: token || undefined } });
+      } catch (error) {
+        if (creating) localStorage.removeItem(onboardingKey);
+        throw error;
+      }
+      const { error } = result;
       $('password').value = '';
-      message('auth-status', error ? error.message : creating ? 'If the account can be created, open the confirmation link in this same browser.' : '');
+      $('password-confirm').value = '';
+      updatePasswordStrength();
+      if (error && creating) localStorage.removeItem(onboardingKey);
+      if (!error && creating) {
+        message('auth-title', 'Verify your email');
+        message('auth-description', '');
+        $('auth-form').hidden = true;
+        $('signup-verification').hidden = false;
+      }
+      message('auth-status', error ? error.message : '');
     });
   });
   $('auth-form').addEventListener('input', () => message('auth-status', ''));
+  $('password').addEventListener('input', updatePasswordStrength);
+  $('email').addEventListener('input', updatePasswordStrength);
   $('signup').addEventListener('click', () => setAuthMode(!signupMode));
+  $('verification-signin').addEventListener('click', () => setAuthMode(false));
+  $('signup-onboarding-form').addEventListener('submit', event => {
+    event.preventDefault();
+    $('search-name').value = $('onboarding-name').value.trim();
+    $('search-place').value = $('onboarding-city').value.trim();
+    $('search-state').value = $('onboarding-state').value.trim();
+    $('signup-onboarding-form').reset();
+    localStorage.removeItem(onboardingKey);
+    $('signup-onboarding').hidden = true;
+    $('search-tool').open = true;
+    $('search-tool').scrollIntoView();
+    $('search-name').focus();
+  });
+  $('onboarding-skip').addEventListener('click', () => {
+    $('signup-onboarding-form').reset();
+    localStorage.removeItem(onboardingKey);
+    $('signup-onboarding').hidden = true;
+  });
   $('reset').addEventListener('click', () => {
     message('auth-status', '');
     if (!$('email').reportValidity()) return;
@@ -620,6 +787,123 @@ if (!url || !key) {
     } catch {
       if (viewRevision === revision) message('account-status', 'Could not update password. Please try again.');
     } finally { button.disabled = false; }
+  });
+  function resetDeletionForm() {
+    deletionClient = null;
+    $('account-delete-password').value = '';
+    $('account-delete-confirm').value = '';
+    $('account-delete-code').value = '';
+    $('account-delete-form').hidden = false;
+    $('account-delete-mfa-form').hidden = true;
+  }
+  async function submitDeletion(client, userId, viewRevision) {
+    const active = await supabase.auth.getSession();
+    const fresh = await client.auth.getSession();
+    if (viewRevision !== revision || active.error || fresh.error ||
+        active.data.session?.user?.id !== userId || fresh.data.session?.user?.id !== userId) {
+      throw new Error('Your session changed. Please start again.');
+    }
+    let response, result;
+    try {
+      response = await fetch('/api/account/delete', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${fresh.data.session.access_token}` },
+        body: JSON.stringify({ confirm: 'DELETE' }),
+      });
+      if (!response.headers.get('content-type')?.toLowerCase().includes('application/json')) throw new Error();
+      result = await response.json();
+    } catch {
+      throw new Error('Deletion could not be confirmed. Contact support before trying again.');
+    }
+    if (!response.ok || result.deleted !== true) {
+      throw new Error(response.status >= 500
+        ? 'Deletion could not be confirmed. Contact support before trying again.'
+        : result.error || 'Deletion could not be completed.');
+    }
+    if (viewRevision !== revision || currentUser?.id !== userId) return;
+    let signOutFailed = false;
+    try {
+      const { error } = await supabase.auth.signOut({ scope: 'local' });
+      signOutFailed = !!error;
+    } catch { signOutFailed = true; }
+    setView(null);
+    message('auth-status', signOutFailed
+      ? 'Your account was deleted. Clear this site’s browser data to remove the local session.'
+      : 'Your account was deleted.');
+  }
+  $('account-delete-form').addEventListener('submit', async event => {
+    event.preventDefault();
+    if ($('account-delete-confirm').value !== 'DELETE') {
+      return message('account-delete-status', 'Type DELETE to confirm.');
+    }
+    if (turnstileKey && !deletionCaptchaToken) {
+      showDeletionCaptcha();
+      if (deletionCaptchaWidget !== null) window.turnstile.reset(deletionCaptchaWidget);
+      return message('account-delete-status', 'Complete the security verification first.');
+    }
+    const viewRevision = revision, user = currentUser;
+    if (!user?.email) return message('account-delete-status', 'Sign in again before deleting your account.');
+    const button = event.currentTarget.querySelector('button');
+    button.disabled = true;
+    message('account-delete-status', 'Verifying your password…');
+    try {
+      const client = createClient(url, key, {
+        auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false,
+          storageKey: 'pryvate-delete-reauth' },
+      });
+      const result = await client.auth.signInWithPassword({
+        email: user.email, password: $('account-delete-password').value,
+        options: { captchaToken: deletionCaptchaToken || undefined },
+      });
+      $('account-delete-password').value = '';
+      if (viewRevision !== revision) return;
+      if (result.error || result.data?.user?.id !== user.id) throw new Error('Password verification failed.');
+      const factors = await client.auth.mfa.listFactors();
+      if (viewRevision !== revision) return;
+      if (factors.error || !Array.isArray(factors.data?.all)) throw new Error('Could not verify account security.');
+      const verified = factors.data.all.filter(factor => factor.status === 'verified');
+      if (verified.some(factor => factor.factor_type !== 'totp')) {
+        throw new Error('This account has an unsupported authentication factor. Contact support.');
+      }
+      if (verified.length) {
+        deletionClient = client;
+        showFactors('account-delete-factor', verified);
+        $('account-delete-form').hidden = true;
+        $('account-delete-mfa-form').hidden = false;
+        message('account-delete-status', 'Enter your authenticator code to confirm deletion.');
+      } else {
+        await submitDeletion(client, user.id, viewRevision);
+      }
+    } catch (error) {
+      if (viewRevision === revision) message('account-delete-status', error.message || 'Deletion is unavailable.');
+    } finally {
+      $('account-delete-password').value = '';
+      deletionCaptchaToken = null;
+      if (deletionCaptchaWidget !== null) window.turnstile.reset(deletionCaptchaWidget);
+      button.disabled = false;
+    }
+  });
+  $('account-delete-mfa-form').addEventListener('submit', async event => {
+    event.preventDefault();
+    const client = deletionClient, user = currentUser, viewRevision = revision;
+    if (!client || !user) return message('account-delete-status', 'Start deletion again.');
+    const button = event.currentTarget.querySelector('button');
+    button.disabled = true;
+    try {
+      const { error } = await client.auth.mfa.challengeAndVerify({
+        factorId: $('account-delete-factor').value, code: $('account-delete-code').value.trim(),
+      });
+      $('account-delete-code').value = '';
+      if (viewRevision !== revision) return;
+      if (error) throw new Error('Authenticator verification failed. Check your code and try again.');
+      await submitDeletion(client, user.id, viewRevision);
+    } catch (error) {
+      if (viewRevision === revision) message('account-delete-status', error.message || 'Deletion is unavailable.');
+    } finally { button.disabled = false; }
+  });
+  $('account-delete-cancel').addEventListener('click', () => {
+    resetDeletionForm();
+    message('account-delete-status', 'Deletion cancelled.');
   });
   $('entry-form').addEventListener('submit', async event => {
     event.preventDefault();
@@ -659,6 +943,10 @@ if (!url || !key) {
       if (!response.ok) {
         const failure = new Error(result.error || 'Pip could not complete the request.');
         failure.status = response.status;
+        if (response.status === 429 && Number.isInteger(result.retry_after_seconds)
+            && result.retry_after_seconds >= 1 && result.retry_after_seconds <= 61) {
+          failure.retryAfterSeconds = result.retry_after_seconds;
+        }
         throw failure;
       }
       return result;
@@ -952,6 +1240,8 @@ if (!url || !key) {
     try {
       const features = await pipRequest('/api/features', {});
       if (viewRevision !== revision || sequence !== featureSequence) return;
+      $('account-delete-card').hidden = features.account_deletion !== true;
+      if (!$('account').hidden && !$('account-delete-card').hidden) showDeletionCaptcha();
       for (const id of ['shared-nav', 'profile-card', 'pip-requests']) $(id).hidden = features.shared_mailbox !== true;
       $('connected-mail-card').hidden = features.connected_mail !== true;
       $('weekly-card').hidden = features.weekly_search !== true;
@@ -967,6 +1257,7 @@ if (!url || !key) {
       if (features.breach_monitoring === true) loadBreaches(viewRevision);
     } catch {
       if (viewRevision === revision && sequence === featureSequence) {
+        $('account-delete-card').hidden = true;
         for (const id of ['shared-nav', 'profile-card', 'weekly-card', 'breach-card', 'pip-requests', 'connected-mail-card']) $(id).hidden = true;
         $('browser-jobs').hidden = true;
         $('private-browser').hidden = true;
@@ -1516,16 +1807,60 @@ if (!url || !key) {
       if (viewRevision === revision) message('mail-connect-status', error.message);
     }
   };
-  function appendSearchResult(list, result) {
+  function searchTextHasName(value, name) {
+    const words = value => String(value || '').normalize('NFKC').toLocaleLowerCase().match(/[\p{L}\p{N}]+/gu) || [];
+    const wanted = words(name);
+    if (!wanted.length) return false;
+    const tokens = words(value);
+    if (wanted.length === 1) return tokens.includes(wanted[0]);
+    return tokens.some((token, index) => {
+      if (token !== wanted[0]) return false;
+      for (let gap = 0; gap <= 2; gap++) {
+        if (tokens[index + gap + 1] !== wanted[wanted.length - 1]) continue;
+        const middle = tokens.slice(index + 1, index + gap + 1);
+        if (middle.every(part => part.length === 1 || wanted.slice(1, -1).includes(part))) return true;
+      }
+      return false;
+    });
+  }
+  function searchResultHasName(result, name) {
+    const href = safeUrl(result.url);
+    let path = href ? new URL(href).pathname : '';
+    try { path = decodeURIComponent(path); } catch (error) {
+      if (!(error instanceof URIError)) throw error;
+    }
+    return [result.title, path].some(value => searchTextHasName(value, name));
+  }
+  function searchHasDetail(result, details) {
+    const tokens = value => String(value || '').normalize('NFKC').toLocaleLowerCase().match(/[\p{L}\p{N}]+/gu) || [];
+    const textFields = [result.title, result.snippet];
+    return details.some(detail => {
+      const wanted = tokens(detail);
+      if (!wanted.length) return false;
+      return textFields.some(field => {
+        const words = tokens(field);
+        return words.some((_, i) => wanted.every((part, offset) => words[i + offset] === part));
+      });
+    });
+  }
+  function appendSearchResult(list, result, nameInTitleOrLink, details = []) {
     const item = document.createElement('li');
     const href = safeUrl(result.url);
     item.append(link(result.title, result.url), text('p', result.snippet));
+    if (searchHasDetail(result, details)) item.append(text('p', 'An extra detail appears in this result. This does not verify identity.'));
     if (href) {
-      item.append(text('p', `Website: ${new URL(href).hostname}`));
+      const host = new URL(href).hostname;
+      const domain = result.broker_domain;
+      const listed = typeof domain === 'string' && (host === domain || host.endsWith(`.${domain}`));
+      item.append(text('p', `Website: ${host}`));
+      item.append(text('p', listed ? 'Site on our broker search list — verify this is a listing' : 'Other public-web result — not identified as a listed broker'));
+      if (!listed || !nameInTitleOrLink) {
+        list.append(item);
+        return;
+      }
       const review = text('button', 'Review in checklist');
       review.type = 'button'; review.className = 'secondary';
       review.addEventListener('click', () => {
-        const host = new URL(href).hostname;
         $('broker').value = ({ 'spokeo.com': 'Spokeo', 'www.spokeo.com': 'Spokeo',
           'whitepages.com': 'Whitepages', 'www.whitepages.com': 'Whitepages' })[host] || host;
         $('listing').value = href;
@@ -1539,41 +1874,82 @@ if (!url || !key) {
   }
   $('search-form').addEventListener('submit', async event => {
     event.preventDefault(); const viewRevision = revision; lastSearch = null; $('search-results').replaceChildren();
+    $('search-mentions-results').replaceChildren(); $('search-mentions').hidden = true; $('search-mentions').open = false;
+    $('search-other-results').replaceChildren(); $('search-other').hidden = true; $('search-other').open = false;
     const button = event.currentTarget.querySelector('button'); button.disabled = true;
+    // Use name and location for discovery. Address and other details stay in the browser
+    // for tentative comparison, so shared-address pages cannot drive the provider query.
+    const localDetails = [$('search-address').value, $('search-birthday').value, $('search-phone').value];
     const body = { name: $('search-name').value, place: [$('search-place').value, $('search-state').value].filter(Boolean).join(' '),
-      address: $('search-address').value, birthday: $('search-birthday').value, phone: $('search-phone').value,
-      broker: $('search-broker').value, provider: 'tavily', consent: $('search-consent').checked,
-      sensitive_consent: $('search-sensitive-consent').checked, review: true };
-    if ((body.address || body.birthday || body.phone) && body.sensitive_consent !== true) {
-      button.disabled = false;
-      return message('search-status', 'Confirm consent before sending address, birth date or phone.');
-    }
+      broker: $('search-broker').value, provider: 'tavily', consent: $('search-consent').checked, review: true };
     event.currentTarget.reset();
     message('search-status', 'Searching Tavily…');
     try {
       const scopes = body.broker === 'both' ? ['web', 'brokers'] : [body.broker];
+      const searches = scopes.flatMap(scope => scope === 'brokers'
+        ? Array.from({ length: 6 }, (_, index) => ({ scope, group: index }))
+        : [{ scope }]);
       const results = [], seen = new Set(), failures = [];
-      for (const scope of scopes) {
+      let rateLimitRetries = 0;
+      for (const [index, search] of searches.entries()) {
         if (viewRevision !== revision) return;
+        const { scope, group } = search;
+        if (searches.length > 1) message('search-status', `Searching Tavily (${index + 1} of ${searches.length})…`);
         try {
-          const data = await pipRequest('/api/search', { ...body, broker: scope });
+          let data;
+          while (true) {
+            try {
+              data = await pipRequest('/api/search', {
+                ...body, broker: scope, ...(group === undefined ? {} : { broker_group: group }),
+              });
+              break;
+            } catch (error) {
+              if (!error.retryAfterSeconds || rateLimitRetries >= 2) throw error;
+              rateLimitRetries++;
+              message('search-status', `Pip is rate-limited. Waiting ${error.retryAfterSeconds} seconds before resuming search (${index + 1} of ${searches.length})…`);
+              await new Promise(resolve => setTimeout(resolve, error.retryAfterSeconds * 1000));
+              if (viewRevision !== revision) return;
+              message('search-status', `Resuming search (${index + 1} of ${searches.length})…`);
+            }
+          }
           if (viewRevision !== revision) return;
+          if (group !== undefined && data.broker_group !== group) {
+            failures.push('Grouped broker search is unavailable; remaining groups were not searched.');
+            break;
+          }
           if (!Array.isArray(data.results)) throw new Error('Search returned invalid results.');
           for (const result of data.results) {
             if (!seen.has(result.url)) { seen.add(result.url); results.push(result); }
           }
         } catch (error) {
           if (viewRevision !== revision) return;
-          failures.push(`${scope === 'web' ? 'Public web' : scope === 'brokers' ? 'Broker list' : 'Search'}: ${error.message}`);
+          failures.push(`${scope === 'web' ? 'Public web' : scope === 'brokers' ? `Broker group ${group + 1}` : 'Search'}: ${error.message}`);
+          if (error.status === 429) {
+            if (index + 1 < searches.length) failures.push('Remaining groups were not searched.');
+            break;
+          }
         }
       }
       if (body.broker !== 'web' && body.broker !== 'both' && body.broker !== 'brokers'
-          && !body.address && !body.birthday && !body.phone && failures.length === 0) {
+          && !localDetails.some(detail => detail.trim()) && failures.length === 0) {
         lastSearch = { name: body.name, place: body.place, broker: body.broker,
           results: results.slice(0, 10).map(({ title, snippet }) => ({ title, snippet })) };
       }
-      for (const result of results) appendSearchResult($('search-results'), result);
-      message('search-status', `${results.length} possible matches. Search is incomplete; verify each result independently.${failures.length ? ` Failed: ${failures.join('; ')}` : ''}`);
+      let named = 0, mentions = 0, other = 0;
+      for (const result of results) {
+        if (searchResultHasName(result, body.name)) {
+          named++; appendSearchResult($('search-results'), result, true, localDetails);
+        } else if (searchTextHasName(result.snippet, body.name)) {
+          mentions++; appendSearchResult($('search-mentions-results'), result, false, localDetails);
+        } else {
+          other++;
+        }
+      }
+      if (mentions) {
+        message('search-mentions-summary', `${mentions} result${mentions === 1 ? '' : 's'} mentioning the name in a snippet`);
+        $('search-mentions').hidden = false;
+      }
+      message('search-status', `${named} result${named === 1 ? '' : 's'} with the name in the title or link; ${mentions} with the name in a snippet; ${other} result${other === 1 ? '' : 's'} without the name hidden. Search is incomplete; verify each result independently.${failures.length ? ` Failed: ${failures.join('; ')}` : ''}`);
     } finally { button.disabled = false; }
   });
   $('mail-form').addEventListener('submit', async event => {

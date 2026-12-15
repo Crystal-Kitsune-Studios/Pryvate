@@ -126,3 +126,9 @@ class Takeovers:
             if session and (session_id is None or session['id'] == session_id):
                 del self.sessions[job_id]
                 self.lock.notify_all()
+
+    def delete_for_user(self, owner):
+        with self.lock:
+            for job_id in [key for key, session in self.sessions.items() if session['owner'] == owner]:
+                del self.sessions[job_id]
+            self.lock.notify_all()

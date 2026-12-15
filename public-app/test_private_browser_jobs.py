@@ -3,6 +3,7 @@ import sqlite3
 import tempfile
 import threading
 import unittest
+from contextlib import closing
 
 from cryptography.exceptions import InvalidTag
 
@@ -82,6 +83,61 @@ class PrivateBrowserJobTests(unittest.TestCase):
         restarted = PrivateBrowserJobs(self.path, b'k' * 32)
         self.assertIsNone(restarted.claim())
         self.assertEqual(self.jobs.status(USER, job['id'])['state'], 'running')
+
+    def test_account_cleanup_cancels_unclaimed_jobs_and_preserves_other_users(self):
+        job = self.jobs.create(USER, LISTING, EMAIL)
+        other = self.jobs.create(OTHER, LISTING, EMAIL)
+        self.assertTrue(self.jobs.review(USER, job['id'], job['revision'], True))
+        self.assertTrue(self.jobs.delete_for_user(USER))
+        self.assertIsNone(self.jobs.status(USER, job['id']))
+        self.assertIsNone(self.jobs.claim())
+        self.assertIsNotNone(self.jobs.status(OTHER, other['id']))
+
+    def test_account_cleanup_refuses_running_and_uncertain_jobs(self):
+        job = self.jobs.create(USER, LISTING, EMAIL)
+        self.jobs.review(USER, job['id'], job['revision'], True)
+        claimed = self.jobs.claim()
+        self.assertFalse(self.jobs.delete_for_user(USER))
+        self.assertEqual(self.jobs.lease_owner(job['id'], claimed['lease']), USER)
+        with closing(sqlite3.connect(self.path)) as db:
+            db.execute("UPDATE private_browser_jobs SET state = 'uncertain' WHERE id = ?", (job['id'],))
+            db.commit()
+        self.assertFalse(self.jobs.delete_for_user(USER))
+        self.assertEqual(self.jobs.status(USER, job['id'])['state'], 'uncertain')
+
+    def test_account_cleanup_after_worker_has_finished(self):
+        job = self.jobs.create(USER, LISTING, EMAIL)
+        self.jobs.review(USER, job['id'], job['revision'], True)
+        claimed = self.jobs.claim()
+        self.jobs.finish(job['id'], claimed['lease'], 'awaiting_email')
+        self.assertTrue(self.jobs.delete_for_user(USER))
+        self.assertIsNone(self.jobs.status(USER, job['id']))
+
+    def test_account_cleanup_and_claim_are_atomic(self):
+        job = self.jobs.create(USER, LISTING, EMAIL)
+        self.jobs.review(USER, job['id'], job['revision'], True)
+        gate = threading.Barrier(2)
+        results = {}
+
+        def claim():
+            gate.wait()
+            results['claim'] = self.jobs.claim()
+
+        def delete():
+            gate.wait()
+            results['deleted'] = self.jobs.delete_for_user(USER)
+
+        threads = [threading.Thread(target=claim), threading.Thread(target=delete)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+        if results['claim']:
+            self.assertFalse(results['deleted'])
+            self.assertEqual(self.jobs.status(USER, job['id'])['state'], 'running')
+        else:
+            self.assertTrue(results['deleted'])
+            self.assertIsNone(self.jobs.status(USER, job['id']))
 
     def test_expired_running_lease_cannot_finish(self):
         job = self.jobs.create(USER, LISTING, EMAIL)

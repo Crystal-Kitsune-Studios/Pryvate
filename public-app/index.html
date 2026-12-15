@@ -20,11 +20,23 @@
       <form id="auth-form">
         <label>Email <input id="email" type="email" required autocomplete="email" maxlength="254"></label>
         <label>Password <input id="password" type="password" required autocomplete="current-password" minlength="8" maxlength="128"></label>
+        <div id="password-strength" hidden>
+          <label for="password-strength-bar">Password strength estimate</label>
+          <progress id="password-strength-bar" max="5" value="0"></progress>
+          <p id="password-strength-status" role="status"></p>
+          <p>Use a unique password. This estimate does not check for leaked passwords.</p>
+        </div>
+        <label id="password-confirm-label" hidden>Confirm password <input id="password-confirm" type="password" autocomplete="new-password" minlength="8" maxlength="128"></label>
         <p>New passwords need at least 8 characters, including lowercase and uppercase letters, a number, and a symbol.</p>
         <div id="auth-captcha" aria-label="Account security verification"></div>
         <div class="actions"><button type="submit" id="auth-submit">Sign in</button><button type="button" class="secondary" id="signup">Create account</button></div>
         <button type="button" class="link" id="reset">Forgot password?</button>
-      </form><p id="auth-status" role="status"></p>
+      </form>
+      <div id="signup-verification" hidden>
+        <p>If an account can be created, check your email for a verification link. Open it in the same browser and device to continue.</p>
+        <button type="button" class="secondary" id="verification-signin">Back to sign in</button>
+      </div>
+      <p id="auth-status" role="status"></p>
     </section>
     <section id="mfa-auth" class="card" hidden>
       <h2>Verify your sign-in</h2>
@@ -50,7 +62,7 @@
           <p class="eyebrow">YOUR ACCOUNT</p><h2>Signed in as</h2>
           <p id="account-email" class="account-email"></p>
           <details><summary>Account ID for support</summary><code id="account-id"></code></details>
-          <p>To request account deletion or ask about your data, contact <a href="mailto:privacy@pryvate.me">privacy@pryvate.me</a>.</p>
+          <p>When available, you can delete your account below. To request deletion or ask about your data, contact <a href="mailto:privacy@pryvate.me">privacy@pryvate.me</a>.</p>
         </div>
         <div class="card">
           <p class="eyebrow">KEEP IT SECURE</p><h2>Change your password</h2>
@@ -61,6 +73,23 @@
             <button type="submit">Update password</button>
           </form>
           <p id="account-status" role="status"></p>
+        </div>
+        <div class="card" id="account-delete-card" hidden>
+          <p class="eyebrow">YOUR ACCOUNT</p><h2>Delete your account</h2>
+          <p>Deletion is permanent. Your account and checklist will be removed. Backups and copies held by providers or brokers may remain. Disconnect any connected email first and revoke its provider access.</p>
+          <form id="account-delete-form">
+            <label>Current password <input id="account-delete-password" type="password" autocomplete="current-password" required></label>
+            <label>Type DELETE to confirm <input id="account-delete-confirm" autocomplete="off" required></label>
+            <div id="account-delete-captcha" aria-label="Account security verification"></div>
+            <button type="submit">Permanently delete account</button>
+          </form>
+          <form id="account-delete-mfa-form" hidden>
+            <label>Authenticator <select id="account-delete-factor"></select></label>
+            <label>Authenticator code <input id="account-delete-code" type="text" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" required></label>
+            <button type="submit">Verify and delete account</button>
+            <button type="button" class="secondary" id="account-delete-cancel">Cancel</button>
+          </form>
+          <p id="account-delete-status" role="status"></p>
         </div>
         <div class="card">
           <p class="eyebrow">AN EXTRA LAYER</p><h2>Two-factor authentication</h2>
@@ -97,6 +126,27 @@
     </section>
     <section id="private" hidden>
       <div class="dashboard-top"><div><p class="eyebrow">YOUR SPACE <span>✦</span> YOUR PACE</p><h1>Your dashboard<span>.</span></h1><p>Your privacy requests, all in one place.</p></div><a class="dashboard-action" href="#checklist">↓ View checklist</a></div>
+      <section id="getting-started" class="card progress-card" aria-labelledby="getting-started-title">
+        <p class="eyebrow">A FEW FIRST STEPS</p><h2 id="getting-started-title">Getting started</h2>
+        <p>Mark each step when you’re ready. Your progress is saved to your account.</p>
+        <ul class="getting-started-list">
+          <li><label class="check"><input id="getting-started-privacy" type="checkbox" disabled> Review the privacy notice</label><a href="https://pryvate.me/privacy.html" target="_blank" rel="noopener noreferrer">Read the privacy notice ↗</a></li>
+          <li><label class="check"><input id="getting-started-search" type="checkbox" disabled> Prepare a search</label><button type="button" class="link" id="getting-started-onboarding">Open onboarding questions</button></li>
+          <li><label class="check"><input id="getting-started-entry" type="checkbox" disabled> Add a checklist entry</label><a href="#checklist">Go to your checklist ↓</a></li>
+        </ul>
+        <p id="getting-started-status" role="status">Loading your progress…</p>
+        <button type="button" id="getting-started-retry" class="secondary" hidden>Retry loading progress</button>
+      </section>
+      <section id="signup-onboarding" class="card progress-card" hidden>
+        <p class="eyebrow">GETTING STARTED</p><h2>What would you like to look for?</h2>
+        <p>Optionally enter a name and location to prepare a search. These answers stay in this page until you review and submit the search; they are not saved to your profile.</p>
+        <form id="signup-onboarding-form">
+          <label>Name <input id="onboarding-name" maxlength="100" required autocomplete="off"></label>
+          <label>City (optional) <input id="onboarding-city" maxlength="100" autocomplete="off"></label>
+          <label>State (optional) <input id="onboarding-state" maxlength="100" autocomplete="off"></label>
+          <div class="actions"><button type="submit">Review search</button><button type="button" class="secondary" id="onboarding-skip">Skip for now</button></div>
+        </form>
+      </section>
       <section class="card progress-card" aria-labelledby="progress-title">
         <div class="card-heading"><div><p class="eyebrow">YOUR PROGRESS</p><h2 id="progress-title">Your requests at a glance</h2></div><span class="card-symbol" aria-hidden="true">◈</span></div>
         <p>Based on your own status updates for the most recent 200 checklist entries. “Removed” means you marked it removed, not that Pip verified it.</p>
@@ -234,14 +284,15 @@
           <label>Street address (optional) <input id="search-address" maxlength="100" autocomplete="off"></label>
           <label>Birth date (optional) <input id="search-birthday" type="date" autocomplete="off"></label>
           <label>Phone number (optional) <input id="search-phone" type="tel" maxlength="100" autocomplete="off"></label>
-          <label>Search scope <select id="search-broker"><option value="web">Public web</option><option value="both">Public web and listed data brokers</option><option value="brokers">Listed data brokers</option><option value="spokeo">Spokeo</option><option value="whitepages">Whitepages</option><option value="truepeoplesearch">TruePeopleSearch</option><option value="fastpeoplesearch">FastPeopleSearch</option><option value="peoplefinders">PeopleFinders</option></select></label>
-          <p>Broker search covers a maintained list including UnMask and Information.com, not every broker. Combined search sends two queries to Tavily and uses two search allowances; each query returns at most 20 indexed results. Sites that block access or aren't indexed may not appear.</p>
-          <p>All details you enter are sent to Tavily and may be shared with its search partners, which may retain them. Search details are not saved to your profile and are cleared from this form when sent. Results remain visible until the next search or sign-out.</p>
-          <label class="check"><input id="search-consent" type="checkbox" required> I am searching for myself or have permission, and consent to sending my search to Tavily.</label>
-          <label class="check"><input id="search-sensitive-consent" type="checkbox"> If I entered an address, birth date, or phone number, I consent to sending those details to Tavily and its search partners.</label>
+          <label>Search scope <select id="search-broker"><option value="brokers">Listed data brokers</option><option value="web">Public web</option><option value="both">Public web and listed data brokers</option><option value="spokeo">Spokeo</option><option value="whitepages">Whitepages</option><option value="truepeoplesearch">TruePeopleSearch</option><option value="fastpeoplesearch">FastPeopleSearch</option><option value="peoplefinders">PeopleFinders</option></select></label>
+          <p>Broker search covers a limited list of possible data-broker sites, not every broker. It sends six separate queries to Tavily, uses up to six daily search allowances and six Tavily credits, and returns up to 120 indexed results. Combined search adds one public-web query, allowance and credit. Individual broker and public-web searches each use one. Sites that block access or aren't indexed may not appear.</p>
+          <p>Your name and location are sent to Tavily and may be shared with its search partners, which may retain them. Address, birth date, and phone stay in your browser and are compared with returned titles and snippets only. Search details are not saved to your profile and are cleared from this form when sent. Results remain visible until the next search or sign-out.</p>
+          <label class="check"><input id="search-consent" type="checkbox" required> I am searching for myself or have permission, and consent to sending my name and location to Tavily for each query described above.</label>
           <button>Search with Pip</button>
         </form>
-        <p>Results are unverified links from third parties. Open them cautiously; more details can narrow results but may also hide matches.</p><p id="search-status" role="status"></p><ul id="search-results"></ul>
+        <p>Results are unverified links from third parties. A name in a title, link or snippet does not prove a listing is yours. Snippets may mention multiple people; other results may be generic directories. Public-web results outside our broker list are not identified as brokers. Open links cautiously. An extra detail in a snippet does not prove it belongs to the person named. Results without the name are hidden, so some real listings may be missed.</p><p id="search-status" role="status"></p><ul id="search-results"></ul>
+        <details id="search-mentions" hidden><summary id="search-mentions-summary"></summary><p>These pages mention the name in a search snippet. They may be directories or refer to someone else.</p><ul id="search-mentions-results"></ul></details>
+        <div id="search-other" hidden><span id="search-other-summary"></span><ul id="search-other-results"></ul></div>
         <details><summary>Official opt-out information</summary><p><a href="https://www.spokeo.com/optout" target="_blank" rel="noopener noreferrer">Spokeo</a> · <a href="https://www.whitepages.com/privacy/consumer-rights" target="_blank" rel="noopener noreferrer">Whitepages</a> · <a href="https://www.truepeoplesearch.com/removal" target="_blank" rel="noopener noreferrer">TruePeopleSearch</a> · <a href="https://www.fastpeoplesearch.com/optout" target="_blank" rel="noopener noreferrer">FastPeopleSearch</a> · <a href="https://www.peoplefinders.com/do-not-sell" target="_blank" rel="noopener noreferrer">PeopleFinders</a></p></details>
       </details>
       <details class="card tool-card"><summary><span class="tool-icon peach" aria-hidden="true">✉</span><span>Review an email</span></summary><p>Paste text only, not passwords or verification codes. Pip cannot inspect attachments and cannot guarantee a message is safe.</p>
@@ -257,8 +308,8 @@
   <footer>
     <details class="privacy-notice">
       <summary>Privacy and your data</summary>
-      <p>Accounts and checklist entries are stored with Supabase. Account emails are sent through our mail provider. You can remove checklist entries in your dashboard; contact <a href="mailto:privacy@pryvate.me">privacy@pryvate.me</a> to request account deletion or ask about your data.</p>
-      <p>Searches send the details you enter, including any optional address, birth date, and phone number, to Tavily and its search partners. Search details are not saved to your profile. Pip questions and optional AI email reviews are sent to our AI server. Do not include passwords, verification codes, or identity documents. Cloudflare handles connections to the app; our service keeps account-based usage counts to enforce limits.</p>
+      <p>Accounts and checklist entries are stored with Supabase. Account emails are sent through our mail provider. You can remove checklist entries in your dashboard and, when available, delete your account in Account settings. Contact <a href="mailto:privacy@pryvate.me">privacy@pryvate.me</a> to request deletion or ask about your data.</p>
+      <p>Manual dashboard searches send the name and location to Tavily and its search partners. The optional address, birth date, and phone number stay in the browser for local comparison. Opt-in weekly searches send the saved profile details described above to Tavily and its partners. Search details are not saved to your profile. Pip questions and optional AI email reviews are sent to our AI server. Do not include passwords, verification codes, or identity documents. Cloudflare handles connections to the app; our service keeps account-based usage counts to enforce limits.</p>
       <p>For opted-in test requests, Pip stores your request encrypted on Pryvate's server, sends your name and listing to the broker from the shared mailbox, checks that mailbox for replies, and visits the listing URL periodically. If a reply needs review, you can view its bounded text in your dashboard on demand; links and attachments are not opened, and Pryvate does not save a copy of the reply in its request database. Mail remains with the email provider and broker under their policies. Cancel monitoring on your dashboard; contact us to request deletion.</p>
       <p>Test users can optionally save a matching profile encrypted on Pryvate's server. It is not currently used for automatic searches or removals. Delete it on your dashboard; backups may retain older copies.</p>
       <p>Third-party services may retain data under their own policies. Search results and AI advice can be wrong and should be independently verified.</p>

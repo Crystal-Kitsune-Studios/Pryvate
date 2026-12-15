@@ -196,6 +196,26 @@ class PrivateBrowserJobs:
                               'WHERE owner = ? ORDER BY created_at DESC, id DESC LIMIT 10', (owner,)).fetchall()
         return [dict(row) for row in rows]
 
+    def delete_for_user(self, owner):
+        """Delete idle rows; callers must block new jobs and coordinate workers."""
+        self._owner(owner)
+        with closing(self.connect()) as db:
+            db.execute('BEGIN IMMEDIATE')
+            active = db.execute("SELECT 1 FROM private_browser_jobs WHERE owner = ? "
+                                "AND state IN ('running', 'uncertain') LIMIT 1", (owner,)).fetchone()
+            if active:
+                db.rollback()
+                return False
+            db.execute('DELETE FROM private_browser_jobs WHERE owner = ?', (owner,))
+            db.commit()
+        return True
+
+    def safe_to_delete_user(self, owner):
+        self._owner(owner)
+        with closing(self.connect()) as db:
+            return db.execute("SELECT 1 FROM private_browser_jobs WHERE owner = ? "
+                              "AND state IN ('running', 'uncertain') LIMIT 1", (owner,)).fetchone() is None
+
     @staticmethod
     def _expire(db, now):
         db.execute("UPDATE private_browser_jobs SET state = 'failed', payload = NULL, updated_at = ? "

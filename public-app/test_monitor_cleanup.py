@@ -57,6 +57,53 @@ class CleanupTests(unittest.TestCase):
             self.assertIsNotNone(self.vault.get(user, self.boxes[user]))
             self.assertIsNotNone(self.followups.get(user, user))
 
+    def test_followups_are_cleaned_when_mailbox_data_is_already_gone(self):
+        self.vault.delete_user(self.deleted)
+        deleted = self.deleted
+
+        class Ownership:
+            @contextmanager
+            def account(self, user):
+                yield user != deleted
+
+        self.assertEqual(AccountCleanup(self.mail, self.followups, Ownership()).run_once()['unavailable'], 0)
+        self.assertIsNone(self.followups.get(self.deleted, self.deleted))
+        self.assertIsNotNone(self.followups.get(self.active, self.active))
+
+    def test_followups_without_mailbox_are_retained_if_ownership_is_unavailable(self):
+        self.vault.delete_user(self.deleted)
+
+        class Ownership:
+            @contextmanager
+            def account(self, user):
+                raise OwnershipUnavailable('offline')
+                yield
+
+        with self.assertLogs(level='WARNING'):
+            result = AccountCleanup(self.mail, self.followups, Ownership()).run_once()
+        self.assertEqual(result['unavailable'], 2)
+        self.assertIsNotNone(self.followups.get(self.deleted, self.deleted))
+
+    def test_cleanup_pages_across_both_stores_without_skipping_users(self):
+        users = [str(uuid.uuid4()) for _ in range(101)]
+        for user in users:
+            self.followups.create(id=user, user_id=user, checklist_id='entry', mailbox_id='missing',
+                                  conversation_id='thread', mode='reminder',
+                                  sent_at=datetime(2026, 1, 1, tzinfo=timezone.utc))
+        active = self.active
+
+        class Ownership:
+            @contextmanager
+            def account(self, user):
+                yield user == active
+
+        cleanup = AccountCleanup(self.mail, self.followups, Ownership())
+        self.assertEqual(cleanup.run_once()['unavailable'], 0)
+        self.assertEqual(cleanup.run_once()['unavailable'], 0)
+        for user in users:
+            self.assertIsNone(self.followups.get(user, user))
+        self.assertIsNotNone(self.followups.get(active, active))
+
 
 if __name__ == '__main__':
     unittest.main()

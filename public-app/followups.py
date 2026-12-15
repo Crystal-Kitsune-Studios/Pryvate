@@ -92,6 +92,14 @@ class FollowUps:
                               'WHERE user_id = ? ORDER BY due_at, id LIMIT 200', (user_id,)).fetchall()
             return [dict(row) for row in rows]
 
+    def users_after(self, last_id, limit=100):
+        if not isinstance(last_id, str) or not isinstance(limit, int) or not 1 <= limit <= 100:
+            raise ValueError('Invalid follow-up cursor.')
+        with closing(sqlite3.connect(self.path)) as db:
+            rows = db.execute('SELECT DISTINCT user_id FROM followups WHERE user_id > ? '
+                              'ORDER BY user_id LIMIT ?', (last_id, limit)).fetchall()
+            return [row[0] for row in rows]
+
     def pending_after(self, last_id, limit=100):
         if not isinstance(last_id, str) or not isinstance(limit, int) or not 1 <= limit <= 100:
             raise ValueError('Invalid follow-up cursor.')

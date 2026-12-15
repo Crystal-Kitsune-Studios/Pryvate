@@ -34,6 +34,7 @@ class Tests(unittest.TestCase):
             status,b=self.req('POST','/api/search',base);d=json.loads(b);self.assertEqual(status,200);self.assertEqual(d['results'],[])
             status,b=self.req('POST','/api/search',{**base,'review':True});d=json.loads(b)
             self.assertEqual(len(d['results']),1);self.assertEqual(d['notes'],['brave: rate limited']);self.assertNotIn('fake-tavily-key',b.decode())
+            self.assertEqual(d['results'][0]['broker_domain'], 'spokeo.com')
             self.assertEqual(search.call_args.args[2],'fake-tavily-key')
     def test_public_web_search_requires_consent_for_optional_identity_details(self):
         base={'name':'Jane Doe','place':'Chicago IL','broker':'web','provider':'tavily',
@@ -48,6 +49,17 @@ class Tests(unittest.TestCase):
             self.assertIsNone(json.loads(raw)['optout'])
             self.assertEqual(search.call_args.args,('Jane Doe Chicago IL 123 Main St 1990-01-02 555-0100',None,'fake-tavily-key'))
             self.assertEqual(self.req('POST','/api/search',{**base,'provider':'searxng','sensitive_consent':True})[0],400)
+    def test_public_web_results_identify_only_listed_broker_domains(self):
+        results=pipbot.SearchResults([
+            {'title':'Social profile','url':'https://linkedin.com/person','snippet':''},
+            {'title':'Possible broker listing','url':'https://www.information.com/person','snippet':''},
+            {'title':'Lookalike','url':'https://spokeo.com.evil.test/person','snippet':''},
+        ],None,3)
+        with patch.object(pipbot,'search_tavily',return_value=results):
+            status,raw=self.req('POST','/api/search',{'name':'Jane Doe','broker':'web','provider':'tavily','consent':True,'review':True})
+            self.assertEqual(status,200)
+            self.assertEqual([item['broker_domain'] for item in json.loads(raw)['results']],
+                             [None,'information.com',None])
     def test_email_offline_and_ai_opt_in(self):
         with patch.object(local_ai,'review',return_value='AI demo') as ai:
             status,b=self.req('POST','/api/email',{'message':'Subject: Hello\n\nHello','ai':False});self.assertEqual(status,200);self.assertIsNone(json.loads(b)['ai']);ai.assert_not_called()

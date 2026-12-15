@@ -53,6 +53,8 @@ button span { margin-left: .5rem; }
 .link:hover { background: none; color: #ece5ff; }
 .actions { display: flex; gap: .6rem; align-items: center; flex-wrap: wrap; }
 .actions select { width: auto; }
+#password-strength progress { width: 100%; height: .6rem; accent-color: #cdbdff; }
+#password-strength p { margin: .25rem 0 0; font-size: .75rem; }
 .check { display: flex; align-items: flex-start; line-height: 1.55; color: #bcb2c3; font-weight: 400; }
 .check input { flex: 0 0 auto; width: auto; margin: .25rem .25rem 0 0; accent-color: #cdbdff; }
 pre { white-space: pre-wrap; overflow-wrap: anywhere; color: #e3dae5; font: inherit; }
@@ -75,6 +77,9 @@ pre { white-space: pre-wrap; overflow-wrap: anywhere; color: #e3dae5; font: inhe
 .stat strong { display: block; margin-top: .2rem; font-size: 1.7rem; line-height: 1.1; }
 .stat small { display: block; margin-top: .25rem; color: #998da2; font-size: .68rem; }
 .progress-card { margin-bottom: 1.5rem; }
+.getting-started-list li { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .5rem 1rem; }
+.getting-started-list .check { color: #e5dce7; }
+.getting-started-list a, .getting-started-list button { font-size: .8rem; }
 .progress-chart { display: grid; gap: .85rem; margin-top: 1.4rem; }
 .progress-row { display: grid; grid-template-columns: minmax(100px, 150px) minmax(0, 1fr) 2rem; align-items: center; gap: .8rem; }
 .progress-row label { font-weight: 600; }

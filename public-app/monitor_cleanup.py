@@ -13,7 +13,8 @@ class AccountCleanup:
         self.cursor = ''
 
     def run_once(self):
-        users = self.mail.vault.users_after(self.cursor)
+        users = sorted(set(self.mail.vault.users_after(self.cursor))
+                       | set(self.followups.users_after(self.cursor)))[:100]
         if not users:
             self.cursor = ''
             return {'unavailable': 0}
