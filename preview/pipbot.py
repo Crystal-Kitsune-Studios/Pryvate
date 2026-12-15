@@ -43,6 +43,11 @@ BROKER_SEARCH_DOMAINS = tuple(b.domain for b in BROKERS.values()) + (
     'advancedbackgroundchecks.com', 'cyberbackgroundchecks.com', 'fastbackgroundcheck.com',
     'idcrawl.com', 'gladiknow.com', 'publicrecords.us', 'persopo.com',
     'peoplefinder.com', 'peoplewhizr.com', 'peoplesearch.com', 'dobsearch.com', 'privateeye.com',
+    'checkpeople.com', 'mylife.com', 'infotracer.com', 'smartbackgroundchecks.com', 'socialcatfish.com',
+    'usa-people-search.com', 'usphonebook.com', 'veripages.com', 'wyty.com', '411.com',
+    'publicrecordsnow.com', 'recordsfinder.com', 'searchquarry.com', 'staterecords.org',
+    'voterrecords.com', 'spydialer.com', 'numlookup.com', 'sync.me', 'searchusapeople.com',
+    'addresssearch.com', 'americaphonebook.com', 'callersmart.com', 'affordablebackgroundchecks.com',
 )
 BROKER_SEARCH_GROUPS = 6
 class PipError(Exception): pass
