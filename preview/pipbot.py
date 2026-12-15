@@ -38,7 +38,7 @@ BROKER_SEARCH_DOMAINS = tuple(b.domain for b in BROKERS.values()) + (
     'weinform.org', 'truthrecord.org', 'freepeoplesearch.com', 'spyfly.com',
     'kidslivesafe.com', 'searchpublicrecords.com', 'publicdatacheck.com',
     'publicinfoservices.com', 'peoplewin.com', 'publicrecordreports.com', 'lookify.io',
-    'truthed.com',
+    'truthed.com', 'findaneighborhood.com',
 )
 BROKER_SEARCH_GROUPS = 6
 class PipError(Exception): pass

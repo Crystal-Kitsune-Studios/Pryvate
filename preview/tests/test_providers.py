@@ -21,6 +21,20 @@ class TestProviders(unittest.TestCase):
         self.assertIsNone(p.broker_search_domain('https://spokeo.com@evil.test/person'))
         self.assertIsNone(p.broker_search_domain('http://spokeo.com/person'))
         self.assertIsNone(p.broker_search_domain('https://spokeo.com:8443/person'))
+    def test_findaneighborhood_is_in_a_broker_group_and_safe_to_classify(self):
+        domain = 'findaneighborhood.com'
+        groups = [p.broker_search_group(i) for i in range(p.BROKER_SEARCH_GROUPS)]
+        self.assertEqual(sum(domain in group for group in groups), 1)
+        group = next(group for group in groups if domain in group)
+        op=Opener({'results':[
+            {'url':'https://www.findaneighborhood.com/people/jane-doe/il/example', 'title':'Jane Doe'},
+            {'url':'https://findaneighborhood.com.evil.test/person', 'title':'Lookalike'},
+        ]})
+        results=p.search_tavily('Jane Doe Example IL', None, 'fake-token', op, domains=group)
+        self.assertIn(domain, json.loads(op.request.data)['include_domains'])
+        self.assertEqual(len(results), 1)
+        self.assertEqual(p.broker_search_domain(results[0]['url']), domain)
+        self.assertIsNone(p.broker_search_domain('https://findaneighborhood.com.evil.test/person'))
     def test_tavily_api_and_allowlist(self):
         op=Opener({'results':[{'url':'https://www.spokeo.com/x','title':'Jane Doe'}, {'url':'https://example.test/x','title':'Unrelated'}]})
         result=p.search_tavily('site:spokeo.com "Jane Doe"',self.b,'fake-token',op)
