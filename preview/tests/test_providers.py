@@ -57,6 +57,30 @@ class TestProviders(unittest.TestCase):
                 self.assertEqual(p.broker_search_domain(results[0]['url']), domain)
                 self.assertIsNone(p.broker_search_domain('https://' + domain + '.evil.test/person'))
 
+    def test_second_batch_domains_are_grouped_and_reject_lookalikes(self):
+        domains = (
+            'checkpeople.com', 'mylife.com', 'infotracer.com', 'smartbackgroundchecks.com', 'socialcatfish.com',
+            'usa-people-search.com', 'usphonebook.com', 'veripages.com', 'wyty.com', '411.com',
+            'publicrecordsnow.com', 'recordsfinder.com', 'searchquarry.com', 'staterecords.org',
+            'voterrecords.com', 'spydialer.com', 'numlookup.com', 'sync.me', 'searchusapeople.com',
+            'addresssearch.com', 'americaphonebook.com', 'callersmart.com', 'affordablebackgroundchecks.com',
+        )
+        groups = [p.broker_search_group(i) for i in range(p.BROKER_SEARCH_GROUPS)]
+        self.assertEqual(len(p.BROKER_SEARCH_DOMAINS), len(set(p.BROKER_SEARCH_DOMAINS)))
+        for domain in domains:
+            with self.subTest(domain=domain):
+                self.assertEqual(sum(domain in group for group in groups), 1)
+                group = next(group for group in groups if domain in group)
+                op = Opener({'results': [
+                    {'url': 'https://www.' + domain + '/person', 'title': 'Candidate'},
+                    {'url': 'https://' + domain + '.evil.test/person', 'title': 'Lookalike'},
+                ]})
+                results = p.search_tavily('Example Person', None, 'fake-token', op, domains=group)
+                self.assertIn(domain, json.loads(op.request.data)['include_domains'])
+                self.assertEqual(len(results), 1)
+                self.assertEqual(p.broker_search_domain(results[0]['url']), domain)
+                self.assertIsNone(p.broker_search_domain('https://' + domain + '.evil.test/person'))
+
     def test_tavily_api_and_allowlist(self):
         op=Opener({'results':[{'url':'https://www.spokeo.com/x','title':'Jane Doe'}, {'url':'https://example.test/x','title':'Unrelated'}]})
         result=p.search_tavily('site:spokeo.com "Jane Doe"',self.b,'fake-token',op)
